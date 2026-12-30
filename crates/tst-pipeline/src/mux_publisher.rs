@@ -315,9 +315,13 @@ impl<P: Publisher> Segmented<P> {
     }
 
     /// After a failed cut: a publisher without an open segment has closed it
-    /// (HLS: the playlist could not be written).
+    /// (HLS: the playlist could not be written), and with it the media time
+    /// counted from its start.
     fn note_failed_cut(&mut self) {
-        self.tables_owed |= self.publisher.stats().current_segment_age.is_none();
+        if self.publisher.stats().current_segment_age.is_none() {
+            self.tables_owed = true;
+            self.segment_start_pts = None;
+        }
     }
 }
 
@@ -2479,6 +2483,79 @@ mod tests {
                 };
                 assert_eq!(got, want, "{what}, closes: {closes}");
             }
+        }
+    }
+
+    /// Records the media duration of each cut that closed a segment. A cut
+    /// made while `fails` is set fails: after it closed its segment, as when
+    /// the playlist cannot be written, or with the segment `kept_open`.
+    #[derive(Default)]
+    struct FailsACut {
+        cuts: Vec<Duration>,
+        open: bool,
+        fails: bool,
+        kept_open: bool,
+    }
+
+    impl Publisher for FailsACut {
+        type Error = MemErr;
+        fn push_ts(&mut self, _ts: &[u8]) -> Result<(), MemErr> {
+            self.open = true;
+            Ok(())
+        }
+        fn cut_segment(&mut self) -> Result<(), MemErr> {
+            unreachable!("the shell states a duration")
+        }
+        fn cut_segment_with_duration(&mut self, d: Duration) -> Result<(), MemErr> {
+            let fails = std::mem::take(&mut self.fails);
+            if fails && self.kept_open {
+                return Err(MemErr);
+            }
+            if std::mem::take(&mut self.open) {
+                self.cuts.push(d);
+            }
+            if fails { Err(MemErr) } else { Ok(()) }
+        }
+        fn segment_duration(&self) -> Option<Duration> {
+            TARGET
+        }
+        fn finish(self) -> Result<(), MemErr> {
+            Ok(())
+        }
+        fn stats(&self) -> PublisherStats {
+            let mut s = PublisherStats::default();
+            s.current_segment_age = self.open.then_some(Duration::ZERO);
+            s
+        }
+    }
+
+    /// A cut that fails after it closed its segment has ended that segment's
+    /// media time: the next one is timed from its own first video unit. One
+    /// that fails with the segment open leaves its start where it was.
+    #[test]
+    fn a_failed_cut_that_closed_its_segment_ends_its_media_time() {
+        for (kept_open, want) in [
+            (false, vec![ticks(90_000), ticks(3_600)]),
+            (true, vec![ticks(97_200)]),
+        ] {
+            let mp = MuxPublisher::with_config(FailsACut::default(), test_muxer_config()).unwrap();
+            let video = |pts, key| mp.push_video(&h264_au(), Pts90khz::new(pts), key);
+            video(0, true).unwrap();
+            video(90_000, false).unwrap();
+            mp.0.with_transport(|t| {
+                t.publisher.fails = true;
+                t.publisher.kept_open = kept_open;
+            });
+            let failed = mp.cut_segment();
+            assert!(matches!(failed, Err(MuxPublisherError::Publisher(MemErr))));
+            video(93_600, false).unwrap();
+            video(97_200, false).unwrap();
+            mp.cut_segment().unwrap();
+            let cuts = mp.finish().unwrap().cuts;
+            assert_eq!(
+                cuts, want,
+                "the failed cut kept its segment open: {kept_open}"
+            );
         }
     }
 

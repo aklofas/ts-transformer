@@ -232,6 +232,31 @@ fn a_live_segment_keeps_its_discontinuity_sequence_number_across_eviction() {
     assert!(versions.len() >= 14, "{} versions", versions.len());
 }
 
+/// A cut whose playlist cannot be written has closed its segment all the
+/// same: the segment after it is listed with its own length, not with the
+/// media time of the one before it as well.
+#[test]
+fn the_segment_after_a_failed_playlist_write_is_listed_with_its_own_length() {
+    let dir = tmpdir("failed-write-length");
+    let shell = shell(&dir, HlsMode::Event, Duration::from_secs(4), 6);
+    let video = |pts: i64| {
+        shell
+            .push_video(&ACCESS_UNIT, Pts90khz::new(pts), pts == 0)
+            .unwrap();
+    };
+    (0..=30).for_each(|frame| video(frame * FRAME));
+    let in_the_way = dir.join("playlist.m3u8.tmp");
+    std::fs::create_dir(&in_the_way).unwrap();
+    shell.cut_segment().unwrap_err();
+    std::fs::remove_dir(&in_the_way).unwrap();
+    (31..=43).for_each(|frame| video(frame * FRAME));
+    shell.cut_segment().unwrap();
+
+    let playlist = on_disk(&dir);
+    assert_eq!(extinf(&playlist), [1.0, 0.4], "{playlist}");
+    finish(shell);
+}
+
 /// The `#EXTINF` values, each checked to round to at most the target
 /// (§4.3.3.1).
 fn extinf(playlist: &str) -> Vec<f64> {
