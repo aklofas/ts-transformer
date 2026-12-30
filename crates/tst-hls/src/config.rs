@@ -126,7 +126,8 @@ pub struct HlsConfig {
     /// cut, while it is cut on the wall clock at `segment_duration`.
     pub max_segment_duration: Option<Duration>,
     /// Number of segments visible in the LIVE playlist (rolling window;
-    /// default 6). In Live mode it must hold at least 3 target durations
+    /// default 6); more while fewer would hold less than three target
+    /// durations. In Live mode it must hold at least 3 target durations
     /// (RFC 8216 §6.2.2), which [`Self::validate`] checks. Event and Vod
     /// playlists list every segment whatever it is; there it only sets, as in
     /// Live mode, how long the built-in HTTP server lets a cache keep a

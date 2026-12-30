@@ -48,7 +48,8 @@ println!("serving http://{}/playlist.m3u8", publisher.local_addr().unwrap());
 let mut shell = MuxPublisher::with_config(publisher, mux_config)?;
 
 // A keyframe begins a new segment once the open one has reached
-// segment_duration, the maximum a segment may reach.
+// segment_duration, the target. Without one in time the shell cuts on another
+// frame, before the segment is 0.499 s longer than the target.
 shell.push_video(&nal_bytes, pts, key_frame)?;
 shell.push_klv(&klv_bytes, pts, 0)?;
 
@@ -111,10 +112,11 @@ handle.shutdown();
 
 `HlsStats.forced_cuts` (from `publisher.hls_stats()`) counts the segments
 cut on the wall clock because no video arrived for a whole target duration
-while KLV or audio went on. A GOP
-longer than `segment_duration` does not count: `MuxPublisher` cuts it before
-it would round above the target, and the next segment then starts without a
-keyframe, so keep the GOP at or under `segment_duration`.
+while KLV or audio went on. It does not count the segment that `MuxPublisher`
+cuts because no keyframe came in time: it cuts before the length would round
+above the target, and the next segment then starts without a keyframe. Choose
+the GOP so that a multiple of it is at least `segment_duration` and less than
+`segment_duration` + 0.499 s: 2 s or 4 s for a 4 s target, not 3 s.
 
 ## Verify with ffmpeg / VLC / mpv
 
@@ -128,7 +130,7 @@ mpv    'http://localhost:8080/playlist.m3u8'
 
 | Mode | Playlist behavior | ENDLIST written? | Disk eviction? |
 |---|---|---|---|
-| `HlsMode::Live` | Rolling window (`playlist_window` newest segments visible) | On `finish()` | Yes — segments rolled out of window are deleted |
+| `HlsMode::Live` | Rolling window: the `playlist_window` newest segments, more while fewer would hold less than three target durations | On `finish()` | Yes — a segment that has left the playlist stays, and is still served, for its own length plus that of the longest playlist that named it; a later cut then deletes it |
 | `HlsMode::Event` | Monotone-growing | On `finish()` | No |
 | `HlsMode::Vod` | Same as Event, but no playlist is served or written until `finish` | On `finish()` | No |
 
@@ -137,7 +139,7 @@ mpv    'http://localhost:8080/playlist.m3u8'
 | Parameter | Default | Meaning |
 |---|---|---|
 | `output_dir` | `<temp_dir>/tstrans-hls` | Filesystem dir for `.ts` + `.m3u8` (portable temp dir) |
-| `segment_duration` | `4` (seconds) | Maximum segment duration: segments close on the first keyframe at or after it and, at a steady frame cadence, never round above it |
+| `segment_duration` | `4` (seconds) | Target segment duration: a segment closes on the first keyframe at or after it, or on another frame before it is 0.499 s longer, so at a steady frame cadence its listed length never rounds above the target |
 | `playlist_window` | `6` | Rolling window size in LIVE mode; in every mode a segment may be cached for the target duration × (window + 1) |
 | `mode` | `live` | One of `live`/`event`/`vod` |
 | `auth_user`/`auth_pass` | none | Basic auth credentials |

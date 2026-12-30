@@ -97,8 +97,10 @@ impl MuxPublisherStatsHandle {
 ///    by the next AU, predicted from the gap to the previous AU. With a
 ///    steady frame cadence every `#EXTINF` then stays below the point where
 ///    it would round above `ceil(min)`, the advertised target (RFC 8216
-///    §4.3.3.1), even when the GOP is longer than the target. The new
-///    segment starts on this AU, a non-keyframe when the GOP is too long.
+///    §4.3.3.1), whatever the GOP. The new segment starts on this AU, a
+///    non-keyframe when no keyframe came between `min` and `min + 499 ms`.
+///    That happens with a GOP shorter than `min` too: 3 s under a 4 s target
+///    has keyframes at 3 s and 6 s only.
 /// 4. **An encoder reset** (an AU more than 1 s before the segment's start,
 ///    or a step back behind the AU pushed last, described below) and, when
 ///    `min` is `Some`, **an AU whose span already reaches `min + 499 ms`**
@@ -588,8 +590,10 @@ impl<P: Publisher + Send> MuxPublisher<P> {
     /// as rule 4 on [`Segmented`] describes (a restarted timeline; a raw
     /// 33-bit PTS wrap is not one), also begins one, as does, with `min`, an
     /// AU already `min + 499 ms` past the segment's start (a forward gap).
-    /// See [`Segmented`] for the full rules. Keep the GOP at or under `min` and every segment opens
-    /// PAT → PMT → IDR (RFC 8216 §3). The stream-head AU (no open segment
+    /// See [`Segmented`] for the full rules. Choose the GOP so that a multiple of it is at least `min`
+    /// and less than `min + 499 ms`, and in a stream that starts on a
+    /// keyframe, at a steady cadence, every segment opens PAT → PMT → IDR
+    /// (RFC 8216 §3). The stream-head AU (no open segment
     /// yet) opens the first segment without a spurious zero-duration cut.
     pub fn push_video(
         &self,

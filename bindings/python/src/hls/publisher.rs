@@ -376,9 +376,10 @@ impl PyHlsPublisherBuilder {
         Ok(slf)
     }
 
-    /// The maximum a segment may reach, in milliseconds; the playlist
-    /// advertises `ceil` of it as `#EXT-X-TARGETDURATION`. `build()` refuses
-    /// less than 500 ms.
+    /// The target length of a segment, in milliseconds; the playlist
+    /// advertises `ceil` of it as `#EXT-X-TARGETDURATION`. A `MuxPublisher`
+    /// cuts on the first keyframe at or after it, or without one before the
+    /// segment is 499 ms longer. `build()` refuses less than 500 ms.
     fn segment_duration_ms(mut slf: PyRefMut<'_, Self>, ms: u64) -> PyResult<PyRefMut<'_, Self>> {
         let d = Duration::from_millis(ms);
         slf.apply(|b| {
