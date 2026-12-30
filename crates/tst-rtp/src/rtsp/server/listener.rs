@@ -39,8 +39,9 @@ async fn run_listener_with(
     state: Arc<ServerState>,
     mut sessions: tokio::task::JoinSet<()>,
 ) -> Result<(), RtspServerError> {
-    // Bind. `state.builder.bind_url` is guaranteed to be IP-literal at
-    // builder time (validate_for_server_bind enforced it).
+    // Bind. `RtspServerBuilder::new` takes only an IP literal as the host;
+    // `with_url` (which the C binding's `_bind` ends in) does not check it, so
+    // a DNS name can arrive here, where the bind resolves it.
     let bind_addr = format!(
         "{}:{}",
         state.builder.bind_url.host, state.builder.bind_url.port

@@ -38,7 +38,9 @@ use std::sync::{Arc, Mutex};
 /// or implicitly via Drop (hard cancel).
 ///
 /// The inner `Mutex<Option<…>>` gives close-idempotence: after `_stop` the
-/// `Option` is `None` and later calls return `TST_E_CLOSED`; `_free` releases
+/// `Option` is `None` and later calls return `TST_E_CLOSED`, but for a second
+/// `_stop` (0), `_cancel_handle` and the three connection-reset counters, which
+/// do not use the `Option`; `_free` releases
 /// the allocation, and any later call is undefined behaviour.
 /// This mirrors the `TstRtspSession` shape used in the client surface.
 ///

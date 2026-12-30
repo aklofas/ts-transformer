@@ -200,8 +200,9 @@ pub unsafe extern "C" fn tst_publisher_cut_segment(p: *mut TstPublisher) -> libc
 ///
 /// This consumes the inner publisher but leaves the handle allocated —
 /// the caller must still `tst_publisher_free` it. After finish the handle
-/// is terminal: subsequent push/cut/stats calls return
-/// `TST_E_HLS_FINISHED`. Calling `_finish` twice returns
+/// is terminal: subsequent push and cut calls and `tst_publisher_get_stats`
+/// return `TST_E_HLS_FINISHED`, the `tst_hls_publisher_*` getters
+/// `TST_E_HLS_CONFIG`. Calling `_finish` twice returns
 /// `TST_E_HLS_FINISHED` the second time.
 ///
 /// Returns 0 on success, a negative `TST_E_*` code on failure.
@@ -557,16 +558,22 @@ pub struct TstHlsServerHandle {
 /// ends: the server stays up so clients can request the full playlist and
 /// all segment files until the returned handle is shut down or freed.
 ///
-/// Consumes the publisher's inner on **both success and failure** — the
+/// With `p` and `out` both non-null it consumes the publisher's inner on
+/// **both success and failure** — the
 /// `TstPublisher` handle is left allocated but terminal regardless of the
-/// return code (subsequent push/cut/stats calls return `TST_E_HLS_FINISHED`);
+/// return code (subsequent push and cut calls and `tst_publisher_get_stats`
+/// return `TST_E_HLS_FINISHED`, the `tst_hls_publisher_*` getters
+/// `TST_E_HLS_CONFIG`);
 /// the caller must still `tst_publisher_free` it and must not reuse it after
-/// a failure return.
+/// a failure return. A null `p` or `out` consumes nothing: the publisher
+/// goes on as before.
 ///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if `p` or `out` is null,
-/// `TST_E_HLS_FINISHED` if the publisher was already finished, or another
-/// negative `TST_E_*` code on failure (e.g. the HTTP server was not
-/// running, or a filesystem error writing the terminal playlist). The
+/// `TST_E_HLS_FINISHED` if the publisher was already finished,
+/// `TST_E_HLS_CONFIG` if it was built without a server (the terminal
+/// playlist is written all the same), or another
+/// negative `TST_E_*` code on failure (e.g. a filesystem error writing the
+/// terminal playlist). The
 /// returned handle (written to `*out` only on success) must eventually be
 /// freed with [`tst_hls_server_handle_free`].
 ///
