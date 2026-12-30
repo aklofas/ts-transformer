@@ -1674,6 +1674,10 @@ mod tests {
             }
         }
 
+        /// The caller's address and its SRT socket id, as the listener's
+        /// packets name it.
+        type RelayCaller = (std::net::SocketAddr, [u8; 4]);
+
         /// A UDP relay in front of a listener, standing for the network
         /// between two hosts: it forwards both ways, and [`Relay::shutdown`]
         /// sends the caller the SHUTDOWN packet a peer's close sends. A close
@@ -1682,9 +1686,7 @@ mod tests {
         struct Relay {
             addr: std::net::SocketAddr,
             near: std::net::UdpSocket,
-            /// The caller's address and its SRT socket id, as the listener's
-            /// packets name it.
-            caller: Arc<std::sync::Mutex<Option<(std::net::SocketAddr, [u8; 4])>>>,
+            caller: Arc<std::sync::Mutex<Option<RelayCaller>>>,
             done: Arc<std::sync::atomic::AtomicBool>,
         }
 
