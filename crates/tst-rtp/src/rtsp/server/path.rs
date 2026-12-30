@@ -2,6 +2,7 @@
 //! rule key are reduced to one key, and how a SETUP URI's per-media
 //! control segment is told apart from the mount path.
 
+use crate::rtsp::server::publish::session::PublishSession;
 use crate::rtsp::server::session::ServerSessionState;
 
 /// Extract the path component from a request URI. Handles both full
@@ -123,25 +124,56 @@ fn trim_trailing_slashes(path: &str) -> &str {
 /// The raw last `/`-delimited path segment of a request URI (scheme and
 /// authority, if present, are irrelevant — `rsplit('/')` finds the same
 /// trailing chunk either way), with no prefix check at all. `None` for
-/// an empty segment (e.g. a URI ending in `/`). Shared by
+/// an empty segment (e.g. a URI ending in `/`). Used by
 /// [`control_segment`] (which additionally requires a recognized
-/// prefix) and the publisher SETUP path's exact-match-against-announced-
-/// `a=control` resolution, which needs the raw text regardless of
-/// whether it looks like `trackID=`/`streamid=`/`stream=`.
+/// prefix) and on the path of an absolute `a=control` value.
 ///
 /// A client whose URL carries a query joins a media's control behind it
 /// (`/mount?key=abc/streamid=0`: FFmpeg, and this library's client): the
 /// text behind the query's last `/` is then that segment. A query without
-/// a `/` has none, and the path's last segment is returned.
+/// a `/` has none, and the path's last segment is returned. A publisher's
+/// SETUP asks [`announced_control`] first, which knows what was announced.
 pub(crate) fn last_path_segment(uri: &str) -> Option<&str> {
-    let last = match control_behind_query(uri) {
-        Some(control) => control,
-        None => {
-            let path = uri.split('?').next().unwrap_or(uri);
-            path.rsplit('/').next()?
-        }
-    };
-    (!last.is_empty()).then_some(last)
+    match control_behind_query(uri) {
+        Some(control) => (!control.is_empty()).then_some(control),
+        None => last_segment_of_path(uri),
+    }
+}
+
+/// The last `/`-delimited segment of `uri`'s path, whatever its query
+/// holds; `None` for an empty one.
+fn last_segment_of_path(uri: &str) -> Option<&str> {
+    let path = uri.split('?').next().unwrap_or(uri);
+    path.rsplit('/').next().filter(|last| !last.is_empty())
+}
+
+/// The track whose announced `a=control` a publisher's SETUP `uri` names
+/// (see `PublishSession::track_for_raw_segment`), and that control when it
+/// is the path's last segment; `None` in its place when the control is
+/// joined behind the query, where the whole path is the mount's.
+///
+/// The path's last segment is read first: a query may hold a `/` of its own
+/// (a token, a path), and the text behind it names no media when the path
+/// already does. It counts when the path without it is the publisher's
+/// mount; a control may be spelled like the mount's last segment
+/// (`/pub/cam?key=abc/cam`), and then the one behind the query is meant.
+/// Else the text behind the query's last `/` is tried, and a control in the
+/// path of another mount is left for the caller to refuse.
+pub(crate) fn announced_control<'a>(
+    uri: &'a str,
+    publish: &PublishSession,
+) -> Option<(usize, Option<&'a str>)> {
+    let in_path = last_segment_of_path(uri)
+        .and_then(|last| Some((publish.track_for_raw_segment(last)?, Some(last))));
+    if let Some((_, Some(last))) = in_path
+        && normalize_mount_path(uri, |seg| seg == last) == publish.mount.path
+    {
+        return in_path;
+    }
+    control_behind_query(uri)
+        .filter(|control| !control.is_empty())
+        .and_then(|control| Some((publish.track_for_raw_segment(control)?, None)))
+        .or(in_path)
 }
 
 /// The text behind the last `/` of `uri`'s query, when the query holds one:
@@ -169,8 +201,8 @@ pub(crate) fn control_segment(uri: &str) -> Option<&str> {
 }
 
 /// For a session that has already announced a publisher on this
-/// connection, try resolving `uri`'s mount path by matching its raw
-/// trailing path segment against this session's announced `a=control`
+/// connection, try resolving `uri`'s mount path by matching its control
+/// (see [`announced_control`]) against this session's announced `a=control`
 /// values (see `PublishSession::track_for_raw_segment`: exact text for a
 /// relative value, the path's last segment for an absolute `rtsp(s)://`
 /// value) and, on a match, taking the URI's path minus that segment.
@@ -183,15 +215,13 @@ pub(crate) fn control_segment(uri: &str) -> Option<&str> {
 /// trailing segment — the caller falls back to [`extract_mount_path`]
 /// in both cases.
 pub(crate) fn publisher_mount_path(uri: &str, session: &ServerSessionState) -> Option<String> {
-    let publish = session.publisher()?;
-    let last = last_path_segment(uri)?;
-    publish.track_for_raw_segment(last)?;
-    // A control joined behind the query is no segment of the path, so
-    // nothing is taken off the path for it.
-    if control_behind_query(uri).is_some() {
-        return Some(normalized_path(uri).to_string());
-    }
-    Some(normalize_mount_path(uri, |seg| seg == last))
+    let (_, in_path) = announced_control(uri, session.publisher()?)?;
+    Some(match in_path {
+        Some(last) => normalize_mount_path(uri, |seg| seg == last),
+        // A control joined behind the query is no segment of the path, so
+        // nothing is taken off the path for it.
+        None => normalized_path(uri).to_string(),
+    })
 }
 
 /// The normalized path of an absolute `rtsp://` / `rtsps://` `a=control`

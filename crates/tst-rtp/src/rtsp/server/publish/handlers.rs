@@ -20,7 +20,7 @@ use crate::rtsp::server::handlers::{
 };
 use crate::rtsp::server::mount::MountEntry;
 use crate::rtsp::server::path::{
-    control_segment, extract_mount_path, last_path_segment, request_path,
+    announced_control, control_segment, extract_mount_path, request_path,
 };
 use crate::rtsp::server::session::{Role, ServerSessionState};
 use crate::rtsp::server::{ServerState, validate_mount_path};
@@ -326,8 +326,8 @@ pub(crate) fn handle_setup_record(
     // covers the no-control, bare-mount-URI, single-track case the
     // exact match cannot (a track with no announced control never
     // matches an exact-text comparison).
-    let idx = last_path_segment(&req.uri)
-        .and_then(|seg| publish.track_for_raw_segment(seg))
+    let idx = announced_control(&req.uri, publish)
+        .map(|(track, _)| track)
         .or_else(|| {
             let segment = control_segment(&req.uri);
             session

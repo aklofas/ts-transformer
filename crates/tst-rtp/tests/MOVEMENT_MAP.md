@@ -140,6 +140,7 @@ root as `#[path = "rtsp_server/publish/<file>.rs"] mod publish_<file>;` — one
 | `rtsp_server/publish/stats.rs` | `PublishMountStats` + `PublisherInfo` for an interleaved publisher; `ServerStats` publisher counters across TEARDOWN, disconnect, `remove_mount`, `stop()` |
 | `rtsp_server/publish/interleaved_framing.rs` | `$` frames pipelined with requests (split frame, unknown channel, before/behind RECORD, CRLFCRLF in a payload, requested channels) — moved from the inline `rtsp::server::session` tests |
 | `rtsp_server/publish/conformance.rs` | shared receive-side conformance kit on the app transport |
+| `rtsp_server/publish/control_uri.rs` | which media a publisher's SETUP URI names when its URL has a query: the control in the path (a `/` in the query behind it) or joined behind the query; the path's is read first |
 | `fixtures/raw_rtsp_publisher.rs` | raw-socket publisher (`RawPublisher`, plain + TLS), `SDP_MP2T`, `rtp_wrap`, `ts_fixture_packets`; elementary shapes `SDP_H264`, `SDP_H264_KLV`, `h264_rtp_packets`, `klv_rtp_packet`, `klv_unit`, `sr_packet`, `demux_until_quiet` |
 | `fixtures/rtp_packets.rs` | RTP packet builder over the library packetizer (`packetize`, `expected_annexb`, `build_rtp_packet`), re-exported by `h264/common.rs` |
 | `fixtures/raw_rtsp_server.rs` | hand-rolled blocking RTSP server peer for client tests (`read_request` with a persistent `leftover` buffer, `answer_describe_and_setup`, `force_reset` RST close, `SDP_BODY`) |
