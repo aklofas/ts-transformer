@@ -1244,11 +1244,12 @@ impl RtspServer {
     /// pushed while its socket is still being built is sent once it is.
     ///
     /// `iface` is, for an IPv4 group, the IPv4 address of a local interface
-    /// (`iface=192.168.1.50`; a name such as `eth0` is refused), and for an
-    /// IPv6 group an interface name (Unix only). It is applied when the
-    /// group's socket is built, which this call does not wait for: with an
-    /// interface the system cannot use, the call still returns `Ok`, one
-    /// `error`-level log line names the reason, and the mount sends nothing.
+    /// (`iface=192.168.1.50`; an interface name such as `eth0` cannot be used
+    /// there), and for an IPv6 group an interface name (Unix only). It is
+    /// applied when the group's socket is built, which this call does not wait
+    /// for: with an interface the system cannot use, the call still returns
+    /// `Ok`, one `error`-level log line names the reason, and the mount sends
+    /// nothing.
     ///
     /// # Errors
     /// - [`RtspServerError::InvalidMountPath`] — same rules as
