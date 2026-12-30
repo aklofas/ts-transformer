@@ -1463,6 +1463,7 @@ async fn linger_until(
         let elapsed = now.saturating_duration_since(window.0);
         if rule.min_send_rate > 0 && elapsed >= timeout {
             if let (Some(before), Some(after)) = (window.1, now_held)
+                && !all_taken(after)
                 && below_rate(before.saturating_sub(after), elapsed, rule.min_send_rate)
             {
                 return LingerEnd::Stalled;
@@ -2868,6 +2869,34 @@ mod tests {
             assert!(began.elapsed() >= Duration::from_millis(200));
             assert_eq!(guard.counters.write_timeouts.load(Ordering::Relaxed), 1);
             assert!(matches!(guard.ending(), Ending::Reset));
+        });
+    }
+
+    /// The look that ends a rate window can be the first to find every
+    /// byte taken: that client is closed in order, however few bytes it took
+    /// over the window, and no write timeout is counted.
+    #[test]
+    fn a_client_that_has_taken_every_byte_when_a_rate_window_ends_is_closed_in_order() {
+        const WINDOW: Duration = Duration::from_millis(200);
+        on_a_runtime(async {
+            let (mut guard, _client) = lingering_guard().await;
+            guard.write_timeout = WINDOW;
+            // 16 KiB over a window is far below this rate.
+            guard.min_send_rate = 1 << 30;
+            let began = Instant::now();
+            let count = |_: &TcpStream| {
+                if began.elapsed() < WINDOW {
+                    return Some(16 * 1024);
+                }
+                // The look comes late, as after a pause of the server's
+                // thread: by its end the window has run out.
+                std::thread::sleep(Duration::from_millis(20));
+                Some(0)
+            };
+            guard.linger_on(true, count).await;
+            assert_eq!(guard.counters.write_timeouts.load(Ordering::Relaxed), 0);
+            assert!(guard.taken);
+            assert!(matches!(guard.ending(), Ending::Close));
         });
     }
 
