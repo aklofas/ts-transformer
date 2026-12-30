@@ -1168,6 +1168,30 @@ mod tests {
         assert_eq!(u.ssrc, Some(4242));
     }
 
+    /// A URL with a slash missing after its scheme and a `://` further on:
+    /// the text before that `://` is no scheme and can hold a secret, so the
+    /// refusal names it in neither rendering. A wrong scheme is still named.
+    #[test]
+    fn a_malformed_scheme_text_is_withheld_from_the_refusal() {
+        let refusals = [
+            RtpUrl::parse("rtp:/127.0.0.1:5004?source=PRIVATE&next=https://ui.example")
+                .unwrap_err(),
+            // An `rtsp://` URL's query is split off first: here the password.
+            RtspUrl::parse("rtsp:/user:PRIVATE@camera.lan/https://ui.example").unwrap_err(),
+        ];
+        for e in refusals {
+            assert!(matches!(e, RtpUrlError::BadScheme { .. }), "{e:?}");
+            for text in [e.to_string(), format!("{e:?}")] {
+                assert!(!text.contains("PRIVATE"), "{text}");
+                assert!(text.contains("<redacted>"), "{text}");
+            }
+        }
+        let e = RtpUrl::parse("srt://h:9000").unwrap_err();
+        assert_eq!(e.to_string(), "unsupported scheme: srt");
+        let e = RtspUrl::parse("http://camera.lan/path").unwrap_err();
+        assert_eq!(e.to_string(), "unsupported scheme: http");
+    }
+
     #[test]
     fn rejects_non_rtp_scheme() {
         let err = RtpUrl::parse("srt://h:9000").unwrap_err();

@@ -43,7 +43,7 @@ use crate::config::TcpConfig;
 use crate::error::TcpError;
 
 /// Parsed TCP URL.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TcpUrl {
     /// Destination host as written in the URL — an IPv4/IPv6 literal or a
     /// DNS hostname. Caller URLs resolve it at connect time and (for
@@ -232,6 +232,35 @@ pub const URL_KEYS: &[QueryKey<TcpUrl>] = &[
     ),
 ];
 
+/// Prints every field, but a host that is neither an address nor made of
+/// host-name characters, and the port with it, as `<redacted>`.
+///
+/// `tcp://` takes no userinfo, so a URL mistyped with one whose password
+/// holds `:<digits>/` (`tcps://u:pw:12345/tail@h:9000`) parses with part of
+/// the credential as its host and the digits as its port.
+impl std::fmt::Debug for TcpUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const REDACTED: &str = "<redacted>";
+        let named = self.host.parse::<IpAddr>().is_ok()
+            || self
+                .host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'));
+        let (host, port): (&str, &dyn std::fmt::Debug) = if named {
+            (&self.host, &self.port)
+        } else {
+            (REDACTED, &REDACTED)
+        };
+        f.debug_struct("TcpUrl")
+            .field("host", &host)
+            .field("port", port)
+            .field("tls", &self.tls)
+            .field("listen", &self.listen)
+            .field("config", &self.config)
+            .finish()
+    }
+}
+
 /// The refusal for a listener URL whose host is not an IP literal.
 pub(crate) fn listener_host_rejection() -> UrlError {
     UrlError::BadHost("listener host must be a literal IPv4/IPv6 address".to_string())
@@ -389,6 +418,58 @@ mod tests {
         // The exact adversarial fixture: `999999999999G`. Rejected (never
         // panic/wrap).
         assert!(TcpUrl::parse("tcp://1.2.3.4:7001?rcvbuf=999999999999G").is_err());
+    }
+
+    /// A URL with a slash missing after its scheme and a `://` further on:
+    /// the text before that `://` is no scheme and can hold a secret, so the
+    /// refusal names it in neither rendering. A wrong scheme is still named.
+    #[test]
+    fn a_malformed_scheme_text_is_withheld_from_the_refusal() {
+        let e =
+            TcpUrl::parse("tcp:/127.0.0.1:9000?ca=PRIVATE&next=https://ui.example").unwrap_err();
+        assert!(matches!(e, UrlError::BadScheme { .. }), "{e:?}");
+        for text in [e.to_string(), format!("{e:?}")] {
+            assert!(!text.contains("PRIVATE"), "{text}");
+            assert!(text.contains("<redacted>"), "{text}");
+        }
+        let e = TcpUrl::parse("udp://host:7001").unwrap_err();
+        assert!(e.to_string().contains("got 'udp'"), "{e}");
+    }
+
+    /// `tcp://` takes no userinfo. A URL mistyped with one whose password
+    /// holds `:<digits>/` parses with part of the credential as its host and
+    /// the digits as its port: `Debug` of the parsed URL, and of a builder
+    /// that holds it, prints neither. A host that is a name or an address
+    /// is printed as before.
+    #[test]
+    fn debug_withholds_a_host_that_is_no_host_name_and_its_port() {
+        let url = "tcps://u:PRIVATE:12345/tail@h:9000";
+        let u = TcpUrl::parse(url).unwrap();
+        assert_eq!((u.host.as_str(), u.port), ("u:PRIVATE", 12345));
+        let builder = crate::TcpTransportBuilder::from_url(url).unwrap();
+        for shown in [format!("{u:?}"), format!("{builder:?}")] {
+            assert!(!shown.contains("PRIVATE"), "{shown}");
+            assert!(!shown.contains("12345"), "{shown}");
+            assert!(
+                shown.contains(r#"host: "<redacted>", port: "<redacted>""#),
+                "{shown}"
+            );
+        }
+        for (url, shown) in [
+            (
+                "tcp://192.168.1.5:7001",
+                r#"host: "192.168.1.5", port: 7001"#,
+            ),
+            (
+                "tcps://relay.example.com:9000",
+                r#"host: "relay.example.com", port: 9000"#,
+            ),
+            ("tcp://my_host-2:9000", r#"host: "my_host-2", port: 9000"#),
+            ("tcp://[::1]:7001?listen=1", r#"host: "::1", port: 7001"#),
+        ] {
+            let u = format!("{:?}", TcpUrl::parse(url).unwrap());
+            assert!(u.starts_with(&format!("TcpUrl {{ {shown}, tls: ")), "{u}");
+        }
     }
 
     #[test]
