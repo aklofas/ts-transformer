@@ -51,10 +51,18 @@ platform = "macos-arm64,windows-msvc"
 capability = "loopback_multicast_receive"
 class = "portability"
 note = """
-One test is `#[cfg(target_os = "linux")]`: it joins the mount's group on the
-loopback interface and reads the datagrams the server sends there, to show the
-sender stops after a hard cancel. The receive side was written for and run on
-Linux only. The other multicast tests in the file run on every platform.
+Four tests and their helpers `joined`, `latch_delivery` and `drain` are
+`#[cfg(target_os = "linux")]`, for one reason: each binds a socket on its
+group's address, joins the group on the loopback interface and reads the
+datagrams the server sends there, and that receive side was written for and
+run on Linux only. `hard_cancel_stops_the_multicast_sender_of_a_never_started_server`
+and `a_removed_multicast_mount_stops_sending` show that nothing more reaches
+the group; `a_multicast_mount_added_again_has_one_sender` that one SSRC
+reaches it; `a_push_right_after_add_multicast_mount_reaches_the_group` that a
+frame pushed as soon as the mount is handed out arrives. The other multicast
+tests in the file run on every platform: the SDP with the group and its TTL,
+our client's play across PAUSE and PLAY, the 461 for TCP-interleaved, an
+accepted push, and the sender's subscription when the mount is handed out.
 """
 
 [[platform_skip]]
