@@ -2877,23 +2877,39 @@ mod tests {
     /// over the window, and no write timeout is counted.
     #[test]
     fn a_client_that_has_taken_every_byte_when_a_rate_window_ends_is_closed_in_order() {
-        const WINDOW: Duration = Duration::from_millis(200);
+        use std::cell::Cell;
+        const WINDOW: Duration = Duration::from_millis(400);
         on_a_runtime(async {
             let (mut guard, _client) = lingering_guard().await;
             guard.write_timeout = WINDOW;
             // 16 KiB over a window is far below this rate.
             guard.min_send_rate = 1 << 30;
-            let began = Instant::now();
+            let first = Cell::new(None::<Instant>);
+            let (with_bytes, read_zero) = (Cell::new(0), Cell::new(false));
             let count = |_: &TcpStream| {
-                if began.elapsed() < WINDOW {
+                let began = first.get().unwrap_or_else(Instant::now);
+                first.set(Some(began));
+                if began.elapsed() < WINDOW / 2 {
+                    with_bytes.set(with_bytes.get() + 1);
                     return Some(16 * 1024);
                 }
-                // The look comes late, as after a pause of the server's
-                // thread: by its end the window has run out.
-                std::thread::sleep(Duration::from_millis(20));
+                // This look takes a whole window, as over a pause of the
+                // server's thread: a window that began before it has ended
+                // when it reads 0.
+                std::thread::sleep(WINDOW);
+                read_zero.set(true);
                 Some(0)
             };
             guard.linger_on(true, count).await;
+            // The linger asks twice before its wait, and its window begins
+            // there: only a later look can end it.
+            assert!(
+                read_zero.get() && with_bytes.get() >= 3,
+                "the row's precondition is not met: no look of the linger's wait ended a rate \
+                 window with 0 (read 0: {}, looks with bytes before it: {})",
+                read_zero.get(),
+                with_bytes.get()
+            );
             assert_eq!(guard.counters.write_timeouts.load(Ordering::Relaxed), 0);
             assert!(guard.taken);
             assert!(matches!(guard.ending(), Ending::Close));
