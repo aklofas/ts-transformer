@@ -1234,10 +1234,14 @@ impl RtspServer {
     }
 
     /// Register a multicast mount. The provided `group_url` is an
-    /// `rtp://<mcast-ip>:<port>?ttl=N&iface=ethN` URL pointing at the
-    /// multicast group + port to publish on. A single per-mount
+    /// `rtp://<mcast-ip>:<port>?ttl=N&iface=<interface>` URL pointing at the
+    /// multicast group + port to publish on; `iface` names the sending
+    /// interface by its IPv4 address for an IPv4 group and by its name for
+    /// an IPv6 group (Unix only). A single per-mount
     /// background task drains the broadcast and sends to the group;
-    /// per-client SETUP responses point clients at the group.
+    /// per-client SETUP responses point clients at the group. The task
+    /// holds its place in the mount's queue when this call returns: what is
+    /// pushed while its socket is still being built is sent once it is.
     ///
     /// # Errors
     /// - [`RtspServerError::InvalidMountPath`] — same rules as
@@ -1303,7 +1307,6 @@ impl RtspServer {
         // the return value (matches the unicast handle pattern where
         // listener errors don't unwind to the caller).
         let rt = self.runtime.as_ref().expect("runtime present until Drop");
-        let mount_clone = mount_state.clone();
         let cancel = self.state.cancel_token.clone();
         let removed = mount_state.removed.clone();
         let group = mcast.addr;
@@ -1313,6 +1316,10 @@ impl RtspServer {
             std::sync::Arc::clone(&mount_state.frames_dropped),
         );
         let rtp_sent = Arc::clone(&self.state.rtp_sent);
+        // Subscribed here, not in the task: a push through the handle this
+        // call returns must find the sender in the mount's queue, also
+        // while its socket is still being built.
+        let rx = mount_state.fanout.subscribe();
         rt.spawn(async move {
             match crate::rtsp::server::multicast::build_multicast_send_socket(
                 group,
@@ -1323,7 +1330,6 @@ impl RtspServer {
             {
                 Ok(sock) => {
                     let sock = Arc::new(sock);
-                    let rx = mount_clone.fanout.subscribe();
                     let _join = crate::rtsp::server::multicast::spawn_multicast_sender(
                         rx,
                         sock,

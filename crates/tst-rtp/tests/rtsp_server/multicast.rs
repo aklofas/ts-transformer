@@ -4,46 +4,17 @@ use std::time::{Duration, Instant};
 
 use crate::fixtures::raw_rtsp::{make_muxer_cfg, scaled};
 use tst_core::mpegts::common::Pts90khz;
-use tst_rtp::{MountHandle, MountKind, RtspServer};
-
-/// Waits until the mount's multicast sender task has built its socket and
-/// subscribed to the fanout, so that `start()` is called on a warm server.
-///
-/// `add_multicast_mount` spawns that task on the server runtime at once.
-/// Under TSan, the task's UDP socket registration trips the suppressed
-/// tokio io-driver race (`race:tokio::runtime::io::scheduled_io`), and
-/// every suppressed report still symbolises a stack, which stalls the
-/// runtime's threads for seconds on a CI runner. With the mount added
-/// right before `start()`, that stall sat inside `start()`'s 5 s
-/// startup-report bound and the test died with `Io(TimedOut)` (ci-flakes
-/// ledger, closed class "TSan `net_rtsp_server multicast::*` tests fail
-/// at `server.start()`"). Warming the mount first keeps the bound
-/// measuring only the listener's bind, which is what it exists for; a
-/// sender task that never comes up still fails here, on its own margin.
-/// The stall itself now lands in this wait: about 2.5 s per test under
-/// TSan on a fast box, several seconds on a CI runner, so the margin is
-/// ten seconds before scaling.
-fn warm_mount(mount: &MountHandle) {
-    let deadline = Instant::now() + scaled(Duration::from_secs(10));
-    while mount.peer_count() == 0 {
-        assert!(
-            Instant::now() < deadline,
-            "the multicast sender task never subscribed to the mount"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
+use tst_rtp::{MountKind, RtspServer};
 
 /// Multicast mount registered + visible in SDP via DESCRIBE.
 #[test]
 fn multicast_mount_describes_with_group_in_sdp() {
     let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    server.start().unwrap();
     let mount = server
         .add_multicast_mount("/mc", make_muxer_cfg(), "rtp://239.0.0.1:5004")
         .unwrap();
     assert!(matches!(mount.mount_kind(), MountKind::Multicast { .. }));
-    warm_mount(&mount);
-    server.start().unwrap();
     let port = server.local_addr().unwrap().port();
     let url = format!("rtsp://127.0.0.1:{port}/mc");
     let mut client = tst_rtp::RtspClient::connect(&url).unwrap();
@@ -74,6 +45,7 @@ fn our_client_plays_a_multicast_mount_across_pause_and_play() {
     use tst_core::transport::RecvTransport;
 
     let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    server.start().unwrap();
     let mount = server
         .add_multicast_mount(
             "/mc",
@@ -81,8 +53,6 @@ fn our_client_plays_a_multicast_mount_across_pause_and_play() {
             "rtp://239.55.56.20:55140?ttl=1&iface=127.0.0.1",
         )
         .unwrap();
-    warm_mount(&mount);
-    server.start().unwrap();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let pusher = {
         let (mount, stop) = (mount.clone(), stop.clone());
@@ -174,11 +144,10 @@ fn our_client_plays_a_multicast_mount_across_pause_and_play() {
 #[test]
 fn multicast_rejects_tcp_interleaved_with_461() {
     let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
-    let mount = server
+    server.start().unwrap();
+    server
         .add_multicast_mount("/mc", make_muxer_cfg(), "rtp://239.0.0.1:5004")
         .unwrap();
-    warm_mount(&mount);
-    server.start().unwrap();
     let port = server.local_addr().unwrap().port();
     let url = format!("rtsp://127.0.0.1:{port}/mc?transport=tcp");
     let mut client = tst_rtp::RtspClient::connect(&url).unwrap();
@@ -198,11 +167,10 @@ fn multicast_rejects_tcp_interleaved_with_461() {
 #[test]
 fn multicast_mount_push_video_succeeds() {
     let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    server.start().unwrap();
     let mount = server
         .add_multicast_mount("/mc", make_muxer_cfg(), "rtp://239.0.0.1:5004")
         .unwrap();
-    warm_mount(&mount);
-    server.start().unwrap();
     let nal = [0x00, 0x00, 0x00, 0x01, 0x65, 0xBB];
     mount.push_video(&nal, Pts90khz::new(0), true).unwrap();
     let stats = mount.stats();
@@ -246,7 +214,6 @@ fn hard_cancel_stops_the_multicast_sender_of_a_never_started_server() {
             "rtp://239.55.55.7:55040?ttl=1&iface=127.0.0.1",
         )
         .unwrap();
-    warm_mount(&mount);
     let nal = [0x00, 0x00, 0x00, 0x01, 0x65, 0xBB];
     let mut pts = 0i64;
     let mut push = || {
@@ -328,7 +295,7 @@ fn joined(group: std::net::Ipv4Addr, port: u16) -> Option<std::net::UdpSocket> {
 /// Pushes through `mount` until a datagram reaches `sock`, or `false` after
 /// `skip_unless_required` when none does (a kernel filter on lo).
 #[cfg(target_os = "linux")]
-fn latch_delivery(mount: &MountHandle, sock: &std::net::UdpSocket, pts: &mut i64) -> bool {
+fn latch_delivery(mount: &tst_rtp::MountHandle, sock: &std::net::UdpSocket, pts: &mut i64) -> bool {
     let nal = [0x00, 0x00, 0x00, 0x01, 0x65, 0xBB];
     let mut buf = [0u8; 2048];
     sock.set_read_timeout(Some(Duration::from_millis(50)))
@@ -371,6 +338,7 @@ fn a_removed_multicast_mount_stops_sending() {
         return;
     };
     let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    server.start().unwrap();
     let mount = server
         .add_multicast_mount(
             "/mc",
@@ -378,8 +346,6 @@ fn a_removed_multicast_mount_stops_sending() {
             "rtp://239.55.55.8:55042?ttl=1&iface=127.0.0.1",
         )
         .unwrap();
-    warm_mount(&mount);
-    server.start().unwrap();
     let mut pts = 0i64;
     if !latch_delivery(&mount, &sock, &mut pts) {
         return;
@@ -423,11 +389,10 @@ fn a_multicast_mount_added_again_has_one_sender() {
         return;
     };
     let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    server.start().unwrap();
     let old = server
         .add_multicast_mount("/mc", make_muxer_cfg(), URL)
         .unwrap();
-    warm_mount(&old);
-    server.start().unwrap();
     let mut pts = 0i64;
     if !latch_delivery(&old, &sock, &mut pts) {
         return;
@@ -437,7 +402,6 @@ fn a_multicast_mount_added_again_has_one_sender() {
     let new = server
         .add_multicast_mount("/mc", make_muxer_cfg(), URL)
         .unwrap();
-    warm_mount(&new);
 
     // Both handles pushed alternately: the old one's pushes are refused
     // (or, if it still sent, its SSRC would be the second one).
@@ -470,11 +434,10 @@ fn a_multicast_mount_added_again_has_one_sender() {
 #[test]
 fn a_multicast_mount_describes_its_group_with_its_ttl() {
     let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
-    let mount = server
+    server.start().unwrap();
+    server
         .add_multicast_mount("/mc", make_muxer_cfg(), "rtp://239.0.0.1:5004?ttl=4")
         .unwrap();
-    warm_mount(&mount);
-    server.start().unwrap();
     let port = server.local_addr().unwrap().port();
     let mut client = tst_rtp::RtspClient::connect(&format!("rtsp://127.0.0.1:{port}/mc")).unwrap();
     let sdp = client.describe().unwrap();
@@ -485,4 +448,61 @@ fn a_multicast_mount_describes_its_group_with_its_ttl() {
     );
     assert_eq!(sdp.media[0].port, 5004, "{sdp:?}");
     server.stop().ok();
+}
+
+/// A multicast mount's sender holds its place in the mount's queue when
+/// `add_multicast_mount` returns, before its socket is built: nothing
+/// pushed through the returned handle finds the queue without a reader.
+#[test]
+fn a_multicast_mount_has_its_sender_subscribed_when_it_is_handed_out() {
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    for n in 0..32 {
+        let mount = server
+            .add_multicast_mount(&format!("/mc{n}"), make_muxer_cfg(), "rtp://239.0.0.1:5004")
+            .unwrap();
+        assert_eq!(
+            mount.peer_count(),
+            1,
+            "mount {n} was handed out before its sender had subscribed"
+        );
+    }
+}
+
+/// A frame pushed as soon as `add_multicast_mount` returns reaches the
+/// group. Linux only: it needs loopback multicast, and skips (a failure
+/// where `TST_REQUIRE_MULTICAST=1`) when the host has none. The group and
+/// port are this test's own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_push_right_after_add_multicast_mount_reaches_the_group() {
+    const GROUP: std::net::Ipv4Addr = std::net::Ipv4Addr::new(239, 55, 55, 10);
+    let Some(sock) = joined(GROUP, 55046) else {
+        return;
+    };
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    let mount = server
+        .add_multicast_mount(
+            "/mc",
+            make_muxer_cfg(),
+            "rtp://239.55.55.10:55046?ttl=1&iface=127.0.0.1",
+        )
+        .unwrap();
+    let nal = [0x00, 0x00, 0x00, 0x01, 0x65, 0xBB];
+    mount.push_video(&nal, Pts90khz::new(3_000), true).unwrap();
+
+    let mut buf = [0u8; 2048];
+    sock.set_read_timeout(Some(scaled(Duration::from_secs(10))))
+        .unwrap();
+    if let Ok(n) = sock.recv(&mut buf) {
+        assert!(n > 12, "a datagram without a payload");
+        assert_eq!(buf[12], 0x47, "the payload is not TS packets");
+        return;
+    }
+    // Nothing came: the first push was lost if later ones are delivered,
+    // and the host has no loopback multicast if none is.
+    let mut pts = 3_000;
+    assert!(
+        !latch_delivery(&mount, &sock, &mut pts),
+        "the first push never reached the group, later ones did"
+    );
 }
