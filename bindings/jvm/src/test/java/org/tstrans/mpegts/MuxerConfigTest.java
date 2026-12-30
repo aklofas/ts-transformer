@@ -242,4 +242,19 @@ class MuxerConfigTest {
             () -> new Muxer(cfg).close());
         assertEquals(org.tstrans.MuxException.Kind.CONFIG_INVALID, e.kind());
     }
+
+    @Test
+    void aZeroPsiIntervalOrBufferPacketsIsRefusedForItsLowerBound() {
+        // Zero is not negative: the refusal names the least value allowed.
+        MuxerConfig psi = MuxerConfig.builder().addVideo(0x1011, VideoCodec.H264)
+            .psiIntervalMs(0).build();
+        MuxerConfig buffer = MuxerConfig.builder().addVideo(0x1011, VideoCodec.H264)
+            .bufferPackets(0).build();
+        for (MuxerConfig cfg : new MuxerConfig[] {psi, buffer}) {
+            org.tstrans.MuxException e = assertThrows(org.tstrans.MuxException.class,
+                () -> new Muxer(cfg).close());
+            assertEquals(org.tstrans.MuxException.Kind.CONFIG_INVALID, e.kind());
+            assertTrue(e.getMessage().contains("must be >= 10"), e.getMessage());
+        }
+    }
 }
