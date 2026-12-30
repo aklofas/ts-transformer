@@ -517,8 +517,22 @@ enum Cut {
 
 /// Shell that owns a muxer and pushes its output to a [`Publisher`].
 /// Mirrors [`crate::MuxSender`]: it is a [`MuxSender`] over a [`Segmented`]
-/// transport, so it drains, applies back-pressure and reports input
-/// consumption the same way.
+/// transport, so it drains and applies back-pressure the same way.
+///
+/// # After a failed push
+///
+/// [`MuxPublisherError`] does not tell whether the push's input was taken
+/// (a [`MuxSender`]'s error does, in `input_consumed`):
+///
+/// - [`MuxPublisherError::Mux`] and [`MuxPublisherError::Closed`]: not taken.
+/// - [`MuxPublisherError::Publisher`]: either. The publisher may have refused
+///   an earlier push's retained output or the segment cut, before this input
+///   was touched, or this input's own output. In the second case the input is
+///   muxed and retained, the next push sends it, and pushing it again puts it
+///   into the stream twice.
+///
+/// So after a `Publisher` error go on with the next access unit, a keyframe
+/// if one can be had: a repeat can duplicate the unit, going on can lose it.
 ///
 /// # Poison policy
 ///
@@ -824,7 +838,8 @@ pub enum MuxPublisherError<E: std::error::Error + Send + Sync + 'static> {
     #[error("muxer error: {0}")]
     Mux(#[source] MuxError),
 
-    /// The publisher sink returned an error.
+    /// The publisher sink returned an error. It does not tell whether the
+    /// push's input was taken; see [`MuxPublisher`], "After a failed push".
     #[error("publisher error: {0}")]
     Publisher(#[source] E),
 
