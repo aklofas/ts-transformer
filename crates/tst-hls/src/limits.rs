@@ -76,8 +76,8 @@ pub struct HttpLimits {
     /// that connect, send nothing and connect again as soon as they are
     /// closed, at a cap of 64: 1 984 of them waited and a client that sent
     /// its request with its connect was answered within 84 ms; with a queue
-    /// of 1 024, 27 of its 900 connects took a second or more and one
-    /// failed).
+    /// of 1 024, in nine runs 27 of its 900 connects took a second or more,
+    /// and in a tenth a connect failed).
     ///
     /// A newcomer never takes a stalled place of its own source, so clients
     /// that read nothing and connect again cannot take each other's places
