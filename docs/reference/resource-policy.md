@@ -599,6 +599,7 @@ the HLS guide).
 
 | Queue | Bound | When full | Counter |
 |---|---|---|---|
+| Connections not accepted yet, in the kernel | 4 096 asked for; the system may cut it (Linux: `net.core.somaxconn`; macOS: `kern.ipc.somaxconn`, 128 by default) | the connect is not taken; the client repeats it a second or more later, or gives up | none |
 | Connection places | `max_connections`, 256 | evict: of the client sources (IPv4 address, IPv6 /64) with an idle connection (no request in progress, nothing in its kernel buffer), the one that holds the most places closes its oldest for the newcomer; failing one, of the sources other than the newcomer's with a stalled connection (its client has taken nothing for at least 3 s, or half of `write_timeout` when shorter), the one that holds the most places resets the one stalled longest; with neither, refuse: the newcomer is closed at once, nothing sent | `connections_evicted`, `connections_refused_cap` |
 | Kernel send buffer, per connection | `send_buffer`, 256 KiB; the kernel can hold more (see above) | the write waits; a client that takes nothing for `write_timeout`, or less than `min_send_rate` over it, is reset | `write_timeouts` |
 | Kernel receive buffer, per connection | 64 KiB, fixed | the client's writes wait | none |
