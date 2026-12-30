@@ -460,7 +460,10 @@ does, but it is not the caller's cancel: nothing resets.
 A `MuxSender`'s first `close()` or drop decides for every later end, on
 any thread: a second `close()` after one that woke a parked send closes in
 order too, and so does an end after a caller's cancel that came once the
-first `close()` had begun.
+first `close()` had begun. A binding's object decides the same way: its
+first `close()`, the retirement of a call that panicked, or its collection
+decides for every later end, also for a second `close()` on another thread
+that ends the object before the first has.
 
 So [the pattern](#the-pattern) resets a TCP sender. To stop one in order
 from another thread, call `close()` there: `MuxSender::close()` in Rust,
