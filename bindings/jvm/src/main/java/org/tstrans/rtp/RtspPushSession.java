@@ -275,8 +275,8 @@ public final class RtspPushSession extends NativeHandle {
      * session sends nothing more; closing it still writes TEARDOWN. Every handle of one
      * session shares one flag, which every close sets. A cancel fired through a handle
      * before the session's end begins makes {@link #close()} and {@link #teardown()}
-     * reset the control connection, on Linux, when the kernel still holds bytes of it
-     * that it has not sent (see {@link #close()}).
+     * reset the control connection, on Linux and Android, when the kernel still holds
+     * bytes of it that it has not sent (see {@link #close()}).
      *
      * @return a new cancel handle; close it when done
      * @throws IllegalStateException if the session is closed
@@ -452,8 +452,8 @@ public final class RtspPushSession extends NativeHandle {
      *
      * <p>A {@link #cancelHandle()} taken from this session before the conversion stays
      * the caller's: fired before the sender's {@code close()}, that close resets as after
-     * the sender's own {@code cancelHandle()} (on Linux, while the kernel holds unsent
-     * bytes; see {@link RtspClientConfig.Builder#sndbuf(int)}).
+     * the sender's own {@code cancelHandle()} (on Linux and Android, while the kernel
+     * holds unsent bytes; see {@link RtspClientConfig.Builder#sndbuf(int)}).
      *
      * <p>Called while a send, {@code pause()} or {@code resume()} is running on another
      * thread (a send waiting for a slow server, for example), it does not wait: it throws
@@ -506,8 +506,8 @@ public final class RtspPushSession extends NativeHandle {
      *
      * <p>A {@link #cancelHandle()} taken from this session before the conversion stays
      * the caller's: fired before the sender's {@code close()}, that close resets as after
-     * the sender's own {@code cancelHandle()} (on Linux, while the kernel holds unsent
-     * bytes; see {@link RtspClientConfig.Builder#sndbuf(int)}).
+     * the sender's own {@code cancelHandle()} (on Linux and Android, while the kernel
+     * holds unsent bytes; see {@link RtspClientConfig.Builder#sndbuf(int)}).
      *
      * <p>Called while a send, {@code pause()} or {@code resume()} is running on another
      * thread, it does not wait: it throws {@link IllegalStateException} and consumes
@@ -555,8 +555,8 @@ public final class RtspPushSession extends NativeHandle {
      * write stall, which resets the connection.
      *
      * <p>After a cancel fired through a {@link #cancelHandle()} it does not wait, and on
-     * Linux it resets the connection when the kernel still holds bytes of it that it has
-     * not sent: the server reads what had reached it, then the reset. What the kernel had
+     * Linux and Android it resets the connection when the kernel still holds bytes of it
+     * that it has not sent: the server reads what had reached it, then the reset. What the kernel had
      * not sent is lost, the TEARDOWN with it when it was among that, and a server can also
      * read the TEARDOWN and then meet the reset.
      * A server that reads normally sees the same when the cancel comes right after a
