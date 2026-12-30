@@ -96,7 +96,8 @@ use crate::util::{CancelSource, PyAddr, addr_tuple, close_owned, drop_owned};
 ///
 /// GIL is released during `send`, `recv`, `stats` and `close` so other
 /// Python threads remain live during I/O and mutex acquisition; `peer_addr`
-/// and `repr` take no lock. `close()` fires the cancel handle BEFORE acquiring the
+/// and `repr` take no lock.
+/// `close()` fires the cancel handle BEFORE acquiring the
 /// inner mutex, so a thread parked in `recv()` unblocks promptly (within
 /// ≤100 ms) and the lock becomes available without holding the GIL.
 #[pyclass(name = "Transport", module = "tstrans.tcp")]

@@ -128,8 +128,8 @@ public final class RtspServer extends NativeHandle {
     /**
      * Graceful shutdown: waits up to 500&nbsp;ms for the listening socket to close, sends
      * the Notice 5402 to each active session (up to 1&nbsp;s each), waits for the sessions
-     * to end for up to the builder's drain window ({@code gracefulShutdownDrainMs}) plus 500&nbsp;ms, then shuts each session's
-     * connection (up to 500&nbsp;ms each). Idempotent. After the hard cancel
+     * to end for up to the builder's drain window ({@code gracefulShutdownDrainMs}) plus
+     * 500&nbsp;ms, then shuts each session's connection (up to 500&nbsp;ms each). Idempotent. After the hard cancel
      * ({@link #cancelHandle()}) it sends no Notice, waits for no drain and returns once
      * the publish side is closed. A hard cancel fired while this call runs closes the
      * publish side and ends each connection the server still reads after its last message,
