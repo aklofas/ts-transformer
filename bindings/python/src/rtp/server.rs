@@ -774,8 +774,9 @@ impl PyRtspServer {
     ///
     /// Errors:
     /// - `RtspError(MOUNT)` for invalid path (empty, missing leading
-    ///   slash, URL-reserved characters), duplicate path, or invalid
-    ///   `program_config`.
+    ///   slash, URL-reserved characters) or duplicate path.
+    /// - `ValueError` for a `program_config` the muxer refuses, before the
+    ///   path is looked at.
     /// - `RtspError(CLOSED)` if the server has been stopped or
     ///   hard-cancelled.
     pub fn add_unicast_mount(
