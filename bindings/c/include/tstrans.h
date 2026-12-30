@@ -11114,9 +11114,12 @@ int tst_rtsp_publish_mount_publisher_info(const struct tst_rtsp_publish_mount_t 
  * 1 = link-local, 8 = site-local (RTP convention).
  *
  * `iface_name` is a NUL-terminated string identifying the outbound interface
- * for multicast send — either an IPv4 literal (e.g. `"192.168.1.50"`) or an
- * interface name where supported. Pass NULL to let the OS select the default
- * multicast interface.
+ * for multicast send: for an IPv4 group the IPv4 address of a local interface
+ * (e.g. `"192.168.1.50"`; a name is refused), for an IPv6 group an interface
+ * name (not on Windows). Pass NULL to let the OS select the default multicast
+ * interface. The interface is applied after this call has returned: with one
+ * the system cannot use, the call still returns a handle, one error-level log
+ * line names the reason, and the mount sends nothing.
  *
  * `mux_cfg` is borrowed — the caller retains ownership and must free it.
  *
