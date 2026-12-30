@@ -44,7 +44,7 @@ ffmpeg -i 'udp://0.0.0.0:5004?fifo_size=1000000' -c copy out.ts
 | Parameter | Default | Meaning |
 |---|---|---|
 | `iface` | OS default | Outgoing interface for multicast: the IPv4 address of a local interface (an interface name is refused); IPv4 groups only |
-| `ttl` | OS default (1 for multicast) | IPv4 TTL or IPv6 hop limit |
+| `ttl` | 8 | IPv4 TTL or IPv6 hop limit of a multicast send; no effect on a unicast send |
 | `tos` | none | IP TOS / DSCP byte (e.g., `0xb8` for EF) |
 | `sndbuf` | OS default | SO_SNDBUF in bytes (suffixes: `K`, `M`) |
 | `pkt_size` | 1316 (7×188) | Datagram payload size |

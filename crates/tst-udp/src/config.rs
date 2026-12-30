@@ -14,7 +14,8 @@ pub struct UdpConfig {
     /// local interface. An interface name, and any value for an IPv6 group,
     /// is refused at open.
     pub iface: Option<String>,
-    /// IPv4 multicast TTL / IPv6 multicast hop limit. 1-255. OS default usually 1.
+    /// IPv4 multicast TTL / IPv6 multicast hop limit. 1-255. `None` sends to
+    /// a multicast group with 8. No effect on a unicast send.
     pub ttl: Option<u8>,
     /// IP TOS / DSCP byte. Common values: 0xb8 (EF), 0x68 (AF31).
     pub tos: Option<u8>,
