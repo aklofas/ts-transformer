@@ -563,6 +563,129 @@ class TransportTest {
         }
     }
 
+    /** A TLS 1.2 server holding the fixture certificate. TLS 1.2 sends nothing after its
+     * handshake, so a client that only closes has no unread bytes that would turn its close
+     * into a reset. */
+    private static javax.net.ssl.SSLEngine tlsServerEngine() throws Exception {
+        java.security.cert.Certificate cert;
+        try (InputStream in = TransportTest.class.getResourceAsStream("/hls/cert.pem")) {
+            cert = CertificateFactory.getInstance("X.509").generateCertificate(in);
+        }
+        String pem = java.nio.file.Files.readString(resource("key.pem"));
+        byte[] der = java.util.Base64.getMimeDecoder().decode(pem.replaceAll("-----[A-Z ]+-----", ""));
+        java.security.PrivateKey key = java.security.KeyFactory.getInstance(cert.getPublicKey().getAlgorithm())
+            .generatePrivate(new java.security.spec.PKCS8EncodedKeySpec(der));
+        KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
+        ks.load(null, null);
+        ks.setKeyEntry("tcp-test", key, new char[0], new java.security.cert.Certificate[] {cert});
+        javax.net.ssl.KeyManagerFactory kmf =
+            javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
+        kmf.init(ks, new char[0]);
+        SSLContext ctx = SSLContext.getInstance("TLS");
+        ctx.init(kmf.getKeyManagers(), null, null);
+        javax.net.ssl.SSLEngine engine = ctx.createSSLEngine();
+        engine.setUseClientMode(false);
+        engine.setEnabledProtocols(new String[] {"TLSv1.2"});
+        return engine;
+    }
+
+    /** Serve {@code s} to its end: handshake, complete {@code handshaken}, wait for
+     * {@code mayRead}, then read on. True when the peer's {@code close_notify} arrived
+     * before the stream ended; an {@code SSLSocket} would not tell the two ends apart. */
+    private static boolean endsWithCloseNotify(java.net.Socket s, javax.net.ssl.SSLEngine engine,
+            CompletableFuture<Void> handshaken, CompletableFuture<Void> mayRead) throws Exception {
+        s.setSoTimeout((int) scaledMs(PEER_WAIT_MS));
+        InputStream in = s.getInputStream();
+        java.io.OutputStream out = s.getOutputStream();
+        java.nio.ByteBuffer netIn = java.nio.ByteBuffer.allocate(engine.getSession().getPacketBufferSize());
+        netIn.limit(0);
+        java.nio.ByteBuffer netOut = java.nio.ByteBuffer.allocate(engine.getSession().getPacketBufferSize());
+        java.nio.ByteBuffer app = java.nio.ByteBuffer.allocate(engine.getSession().getApplicationBufferSize());
+        engine.beginHandshake();
+        while (true) {
+            switch (engine.getHandshakeStatus()) {
+                case NEED_TASK -> {
+                    for (Runnable task = engine.getDelegatedTask(); task != null; task = engine.getDelegatedTask()) {
+                        task.run();
+                    }
+                    continue;
+                }
+                case NEED_WRAP -> {
+                    netOut.clear();
+                    engine.wrap(java.nio.ByteBuffer.allocate(0), netOut);
+                    out.write(netOut.array(), 0, netOut.position());
+                    out.flush();
+                    continue;
+                }
+                case NEED_UNWRAP -> { }
+                default -> {
+                    if (!handshaken.isDone()) {
+                        handshaken.complete(null);
+                        mayRead.get(scaledMs(PEER_WAIT_MS), TimeUnit.MILLISECONDS);
+                    }
+                }
+            }
+            app.clear();
+            javax.net.ssl.SSLEngineResult r = engine.unwrap(netIn, app);
+            if (engine.isInboundDone()) {
+                return true;
+            }
+            if (r.getStatus() == javax.net.ssl.SSLEngineResult.Status.BUFFER_UNDERFLOW) {
+                netIn.compact();
+                int n = in.read(netIn.array(), netIn.position(), netIn.remaining());
+                if (n < 0) {
+                    return false;
+                }
+                netIn.position(netIn.position() + n);
+                netIn.flip();
+            }
+        }
+    }
+
+    @Test
+    void closingATlsConnectionThatWasNeverConvertedSendsTheCloseNotify() throws Exception {
+        try (Cleanup c = new Cleanup()) {
+            ServerSocket server = loopbackServer(c);
+            String url = "tcps://127.0.0.1:" + server.getLocalPort() + "?ca=" + resource("cert.pem");
+            CompletableFuture<Void> handshaken = new CompletableFuture<>();
+            CompletableFuture<Void> closed = new CompletableFuture<>();
+            CompletableFuture<Boolean> notified = new CompletableFuture<>();
+            Thread peer = new Thread(() -> {
+                try (java.net.Socket s = server.accept()) {
+                    notified.complete(endsWithCloseNotify(s, tlsServerEngine(), handshaken, closed));
+                } catch (Throwable e) {
+                    handshaken.completeExceptionally(e);
+                    notified.completeExceptionally(e);
+                }
+            }, "tls-server");
+            peer.setDaemon(true);
+            peer.start();
+            Transport t = Transport.open(url, loopback());
+            handshaken.get(scaledMs(PEER_WAIT_MS), TimeUnit.MILLISECONDS);
+            // The peer reads nothing until the close has returned: the close does not wait for it.
+            t.close();
+            closed.complete(null);
+            assertTrue(notified.get(scaledMs(PEER_WAIT_MS) * 2, TimeUnit.MILLISECONDS),
+                "the stream ended without a close_notify");
+        }
+    }
+
+    @Test
+    void closingAConvertedTransportLeavesItsShellOpen() throws Exception {
+        try (Cleanup c = new Cleanup()) {
+            ServerSocket server = loopbackServer(c);
+            Transport t = Transport.open("tcp://127.0.0.1:" + server.getLocalPort(), loopback());
+            java.net.Socket peer = c.add(server.accept());
+            Sender tx = c.add(t.intoSender());
+            t.close();
+            byte[] sent = packets(7);
+            tx.sendBytes(sent);
+            tx.flush();
+            peer.setSoTimeout((int) scaledMs(PEER_WAIT_MS));
+            assertArrayEquals(sent, peer.getInputStream().readNBytes(sent.length));
+        }
+    }
+
     @Test
     void openRefusesAddressesItWouldNotDial() throws Exception {
         try (Cleanup c = new Cleanup()) {
