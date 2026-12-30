@@ -995,7 +995,10 @@ impl PyRtspServer {
     /// last message, both within 100 ms, but does not otherwise shorten the call:
     /// the Notice writes, the drain wait and the write-half shutdown of each
     /// session's connection do not read it. For an end without the Notice,
-    /// cancel before `stop()`.
+    /// cancel before `stop()`. On an `rtsps://` server a connection still in
+    /// its TLS handshake is not ended by this call: it lives until the
+    /// handshake ends, at most 30 s after it began, or until the server
+    /// object is collected.
     ///
     /// Idempotent: a second call is a no-op.
     ///
