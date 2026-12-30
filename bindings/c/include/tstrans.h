@@ -2334,6 +2334,10 @@ typedef struct tst_sender_stats_t {
   uint64_t bytes_pushed;
   uint64_t bytes_skipped_for_sync;
   uint64_t resync_events;
+  /**
+   * TS packets framed into bundles for the transport, whether or not it
+   * took them.
+   */
   uint64_t packets_sent;
 } tst_sender_stats_t;
 

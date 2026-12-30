@@ -299,7 +299,8 @@ and `Transport(TransportError)`.
 
 `SenderStats` fields: `bytes_pushed`, `bytes_skipped_for_sync`
 (bytes discarded while acquiring or re-acquiring sync, RECOVER mode
-only), `resync_events`, `packets_sent` — all `u64`.
+only), `resync_events`, `packets_sent` (TS packets framed for the
+transport, sent or not) — all `u64`.
 
 Mirroring [../examples/receiving/ts_relay_from_file.rs](/examples/receiving/ts_relay_from_file.rs):
 

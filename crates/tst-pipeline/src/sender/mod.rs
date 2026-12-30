@@ -197,7 +197,8 @@ impl crate::shell_error::ShellError for SenderError {
 ///    partial last packet and for bytes that never confirmed their
 ///    alignment. Call it once: its error is final. Marks the
 ///    sender closed, then closes the transport, with no cancel first, so a
-///    transport that queues (an RTSP push) writes what it holds. A binding's
+///    transport that queues (an RTSP push) writes what it holds; what such a
+///    push then lost is not in this result (see [`Self::finish`]). A binding's
 ///    `finish()` calls it without cancelling. A later `close()` or Drop
 ///    does nothing.
 /// 4. **Cross-thread cancel** — call [`Self::cancel_handle`] to obtain a
@@ -214,7 +215,7 @@ impl crate::shell_error::ShellError for SenderError {
 ///
 /// | Language | Idiom |
 /// |----------|-------|
-/// | Rust | `let _ = sender;` (Drop) or `sender.cancel_handle().map(\|c\| c.cancel());` (cross-thread) |
+/// | Rust | `drop(sender);` (Drop) or `sender.cancel_handle().map(\|c\| c.cancel());` (cross-thread) |
 /// | Java | Wrap as `AutoCloseable`; `try-with-resources` calls `close()` on exit |
 /// | Kotlin | Wrap as `AutoCloseable`; `.use { }` calls `close()` on exit |
 /// | Swift | `deinit` calls drop; `defer { handle.cancel() }` for explicit cross-thread |
@@ -588,11 +589,16 @@ impl<T: Transport> Sender<T> {
     /// `Ok(())` means that every byte was handed over and, where the
     /// transport can know it, that the receiver has it: on a transport
     /// without acknowledgements (UDP, RTP, RIST) it means "handed to the
-    /// network". Otherwise the kind says why the end stopped and the text
-    /// what was left. The first that applies:
+    /// network". An RTSP push (`tst_rtp::RtspPush`) takes a send into its
+    /// queue and never reports queued media its close lost: `Ok(())` there
+    /// means "queued". Take its `PushStatsHandle` before this sender owns it
+    /// and read `close_outcome` after the end. Otherwise the kind says why
+    /// the end stopped and the text what was left. The first that applies:
     ///
     /// - [`TransportError::ExplicitClose`] (kind `Closed`): the cancel was
-    ///   fired, before the call or while it waited, and something was left.
+    ///   fired, before the call or while it waited, and something the end
+    ///   could have sent was left. (When only bytes are left that are not
+    ///   whole aligned TS packets, the answer is `UnsentTail`.)
     ///   A cancel that comes after time had already run out, while the
     ///   transport closes, leaves that `Backpressure` standing.
     /// - The transport's own error when its connection failed

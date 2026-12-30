@@ -99,6 +99,9 @@ pub struct SenderStats {
     pub bytes_pushed: u64,
     pub bytes_skipped_for_sync: u64,
     pub resync_events: u64,
+    /// TS packets framed into bundles for the transport, whether or not it
+    /// took them: a bundle that is retained after a failed send, or never
+    /// sent, is counted.
     pub packets_sent: u64,
 }
 
