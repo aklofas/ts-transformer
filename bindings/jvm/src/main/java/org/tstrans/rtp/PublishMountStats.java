@@ -26,9 +26,10 @@ package org.tstrans.rtp;
  * @param framesDroppedApp Frames dropped because the application transport's queue was full. The
  *     queue holds 6 577 frames (about 8.7 MB): one maximum-size (8 MiB) elementary access unit,
  *     re-muxed, plus 64 frames of headroom. It fills only when the application stops reading. Held
- *     KLV released in the same burst (up to the 4 MiB / 4 096-unit hold, about 3 500 frames)
- *     narrows the headroom: an access unit above about 4 MB released together with a full hold can
- *     overflow the queue of an application that is not draining it.
+ *     KLV released in one burst (up to the 4 MiB / 4 096-unit hold) takes at least one frame for
+ *     each unit, so 4 096 frames for a hold full of small units and more than 7 000 for some mixes
+ *     of sizes: alone, or together with an access unit, it can overflow the queue of an application
+ *     that is not draining it.
  * @param framesDroppedReaders Frames dropped across PLAY readers that lagged behind the fan-out.
  * @param ausEmitted Access units emitted by an elementary-shape adapter.
  * @param ausDropped Access units an elementary-shape adapter dropped.

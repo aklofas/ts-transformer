@@ -423,10 +423,11 @@ pub struct PublishMountStats {
     /// The queue holds 6 577 frames (about 8.7 MB): one maximum-size (8
     /// MiB) elementary access unit, re-muxed, plus 64 frames of headroom.
     /// It fills only when the application stops reading. Held KLV released
-    /// in the same burst (up to the 4 MiB / 4 096-unit hold, about 3 500
-    /// frames) narrows the headroom: an access unit above about 4 MB
-    /// released together with a full hold can overflow the queue of an
-    /// application that is not draining it.
+    /// in one burst (up to the 4 MiB / 4 096-unit hold) takes at least one
+    /// frame for each unit, so 4 096 frames for a hold full of small units
+    /// and more than 7 000 for some mixes of sizes: alone, or together with
+    /// an access unit, it can overflow the queue of an application that is
+    /// not draining it.
     pub frames_dropped_app: u64,
     /// Frames dropped across PLAY readers that lagged behind the fan-out.
     pub frames_dropped_readers: u64,
