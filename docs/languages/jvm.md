@@ -2850,7 +2850,7 @@ try (RtspServer server = RtspServer.start(cfg);
     // Push frames to all connected RTSP clients.
     // pts is a 90 kHz tick count; keyFrame marks a random-access point.
     mount.pushVideo(annexBNal, /*pts=*/ 0L, /*keyFrame=*/ true);
-    mount.pushKlv(klvBytes, /*pts=*/ 0L, /*metadataServiceId=*/ 1);
+    mount.pushKlv(klvBytes, /*pts=*/ 0L, /*metadataServiceId=*/ 0);
 
     // server.localAddr() returns the bound address, an Optional<InetSocketAddress>
     // (getPort() is the kernel's port when port 0 is used).
