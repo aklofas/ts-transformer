@@ -241,7 +241,12 @@ public final class Transport extends NativeHandle {
         return ShellAdapters.muxSender(h);
     }
 
-    /** Close the connection. Idempotent; does nothing once the connection is consumed. */
+    /**
+     * Close the connection. Nothing was sent on a connection that never became a
+     * shell, so this does not wait for the peer; over {@code tcps://} it writes the
+     * {@code close_notify} first. Idempotent; does nothing once the connection is
+     * consumed: the shell that took it ends it.
+     */
     @Override public void close() { super.close(); }
 
     @Override protected void nativeClose(long h) { nClose(h); }

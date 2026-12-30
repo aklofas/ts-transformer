@@ -214,8 +214,12 @@ jni_native! {
 
 jni_native! {
     fn Java_org_tstrans_tcp_Transport_nClose(_env, _class, handle: jlong) = () => {
-        // Dropping the connection closes its socket.
-        drop(REGISTRY_TRANSPORT.close(handle as u64));
+        // The ordinary close: nothing was sent on a connection that never
+        // became a shell, so it returns at once, and a TLS session ends with
+        // its `close_notify`. Dropping the connection closes its socket.
+        if let Some(mut connection) = REGISTRY_TRANSPORT.close(handle as u64) {
+            Transport::close(&mut connection.conn);
+        }
     }
 }
 
