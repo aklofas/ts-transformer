@@ -811,6 +811,7 @@ mod tests {
             seq: 0,
             filename: "segment_00000.ts".into(),
             duration: Duration::from_secs(9),
+            length: Duration::from_secs(9),
             discontinuity: false,
         });
         assert_eq!(
@@ -1126,6 +1127,35 @@ mod tests {
                 .open_read("segment_00000.ts")
                 .is_ok()
         );
+    }
+
+    /// A relay that pushes every 2.5 s under the default 4 s segments fills
+    /// each with 5 s, listed as 4 s. The first file, out of the playlist at
+    /// 35 s, is on disk for the 5 s it plays and the 30 s the six-segment
+    /// playlist played.
+    #[test]
+    fn a_removed_file_of_a_relay_stays_for_the_time_its_segments_play() {
+        let dir = tmpdir();
+        let cfg = HlsConfig {
+            output_dir: dir.clone(),
+            ..HlsConfig::default()
+        };
+        let t0 = Instant::now();
+        let mut s = Segmenter::new_at(&cfg, t0).unwrap();
+        let first = dir.join("segment_00000.ts");
+        let push = |s: &mut Segmenter, from_ms: u64, to_ms: u64| {
+            for at in (from_ms..=to_ms).step_by(2500) {
+                let now = t0 + Duration::from_millis(at);
+                s.tick_at(now).unwrap();
+                s.push_ts_at(&[0x47u8; 188], now).unwrap();
+            }
+        };
+        push(&mut s, 0, 35_000);
+        assert_eq!(s.media_sequence(), 1, "the first segment is out");
+        push(&mut s, 37_500, 67_500);
+        assert!(first.exists(), "32.5 s after its removal");
+        push(&mut s, 70_000, 70_000);
+        assert!(!first.exists(), "35 s after its removal");
     }
 
     #[cfg(feature = "serve")]
