@@ -1491,8 +1491,9 @@ with RtspClient.connect(cfg) as session:
   push over a slow link. No call waits for it. After its first second a
   connection needs one of the process's 64 places, and is reset then when
   all are taken. A process that exits
-  leaves the bytes to the system. Linux only: on macOS and Windows the
-  value is checked and has no effect, and the system keeps what it holds.
+  leaves the bytes to the system. Linux and Android only: on macOS and
+  Windows the value is checked and has no effect, and the system keeps what
+  it holds.
 - **Transport and version.** `transport_pref` and `rtsp_version` override the
   URL's `?transport=` / `?rtsp_version=` when set to a non-default value;
   the defaults (`TransportPref.AUTO`, `RtspVersion.V1_0`) leave the URL in
@@ -1811,8 +1812,8 @@ The surface:
   can be reset in the place of one whose peer has just caught up. `stop()`
   does not wait for the timeout: a reader on a slow link that is to have the
   last of the stream needs a longer one than its last bytes take to arrive. A child made with the `fork` start method delays the reset
-  (see "A forked child keeps the sockets it inherits"). Linux only: on macOS
-  and Windows the value is checked and has no effect.
+  (see "A forked child keeps the sockets it inherits"). Linux and Android
+  only: on macOS and Windows the value is checked and has no effect.
 - `RtspServerConfig(write_timeout_ms=N)` (1000 to 300000, else `ValueError`;
   `None`, the default, is 30 s; it cannot be turned off) is how long a peer, a
   reader or a publisher, may take nothing while a write to it waits.

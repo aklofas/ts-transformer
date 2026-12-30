@@ -2735,8 +2735,9 @@ try (RtspSession session = RtspClient.connect(cfg);
   push over a slow link. No call waits for it. After its first second a
   connection needs one of the process's 64 places, and is reset then when
   all are taken. A process that exits
-  leaves the bytes to the system. Linux only: on macOS and Windows the
-  value is checked and has no effect, and the system keeps what it holds.
+  leaves the bytes to the system. Linux and Android only: on macOS and
+  Windows the value is checked and has no effect, and the system keeps what
+  it holds.
 - **URL credentials.** Without `auth` the URL's userinfo answers a challenge;
   a user name without a password (`rtsp://admin@cam/…`) answers with an empty
   password, as `rtsp://admin:@cam/…` does. `auth` overrides it. An empty user
@@ -3087,7 +3088,7 @@ The surface:
   slow link that is to have the last of the stream needs a longer one than
   its last bytes take to arrive. The counter can grow after
   `stop()`: read it before `close()`, after which `stats()` throws. Linux
-  only: on macOS and Windows the value is checked and has no effect.
+  and Android only: on macOS and Windows the value is checked and has no effect.
 - `RtspServerConfig.builder().writeTimeoutMs(n)` (1000 to 300000, else
   `build()` throws `IllegalArgumentException`; unset, 30 s; it cannot be
   turned off) is how long a peer, a reader or a publisher, may take

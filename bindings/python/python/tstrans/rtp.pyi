@@ -584,8 +584,8 @@ class RtspSession:
         `teardown()` returns `None` and a cancel handle taken earlier reads
         `is_cancelled() == True`. The `with` exit calls this. The connection is
         closed in order; the client's own 5 s write stall resets it, and on
-        Linux `undelivered_timeout_ms` does, after this call has returned,
-        when the server has not acknowledged everything by then."""
+        Linux and Android `undelivered_timeout_ms` does, after this call has
+        returned, when the server has not acknowledged everything by then."""
         ...
     def cancel_handle(self) -> RtspCancelHandle:
         """A handle on the session's cancel; answers at once, also while
@@ -782,9 +782,9 @@ class RtspPushSession:
         of such ends, depending on the machine's load). The cancel a close
         fires itself, to end a waiting send, the one interpreter exit fires,
         and a cancel that lands after the close began do not count. Every
-        other close is in order, as on macOS and Windows; on Linux the
-        connection is reset later if the server has not acknowledged
-        everything when `undelivered_timeout_ms` has passed, and
+        other close is in order, as on macOS and Windows; on Linux and
+        Android the connection is reset later if the server has not
+        acknowledged everything when `undelivered_timeout_ms` has passed, and
         `stats().undelivered_bytes` then says how much that was.
         `teardown()`, the
         `with` exit and collection end the connection the same way."""
