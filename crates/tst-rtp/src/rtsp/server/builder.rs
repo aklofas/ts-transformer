@@ -330,7 +330,9 @@ impl RtspServerBuilder {
     /// power of two. Defaults to 256, at most 8 192.
     ///
     /// The channel is allocated whole when a mount is made: 56 bytes a frame
-    /// (64 on macOS), and up to about 1.4 KB a frame while a reader lags.
+    /// (64 on macOS), and up to about 1.4 KB a frame while a reader lags. A
+    /// mount whose publisher sends MPEG-TS can then hold up to 65 424 bytes
+    /// more in all.
     ///
     /// [`Self::build`] refuses a value above 8 192; 0 is taken as 1.
     pub fn fanout_capacity(&mut self, frames: usize) -> &mut Self {

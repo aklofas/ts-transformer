@@ -188,7 +188,9 @@ class RtspServerConfig:
     `ValueError`. Slow peers drop oldest beyond this; the muxer is never
     back-pressured. The channel holds this many frames rounded up to a power
     of two. It is allocated whole when a mount is made: 56 bytes a frame
-    (64 on macOS), and up to about 1.4 KB a frame while a reader lags."""
+    (64 on macOS), and up to about 1.4 KB a frame while a reader lags. A mount
+    whose publisher sends MPEG-TS can then hold up to 65 424 bytes more in
+    all."""
 
     graceful_shutdown_drain_ms: int = 2000
     """Drain window (ms) after `stop()` to let in-flight RTP finish."""

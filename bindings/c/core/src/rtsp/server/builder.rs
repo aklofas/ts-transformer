@@ -780,7 +780,8 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_session_timeout(
 /// power of two.
 ///
 /// The channel is allocated whole when a mount is made: 56 bytes a frame
-/// (64 on macOS), and up to about 1.4 KB a frame while a reader lags.
+/// (64 on macOS), and up to about 1.4 KB a frame while a reader lags. A mount
+/// whose publisher sends MPEG-TS can then hold up to 65 424 bytes more in all.
 ///
 /// `cap` is floored to 1. Default: 256 frames, at most 8192: a larger value is
 /// reported by `tst_rtsp_server_builder_start` (`TST_E_INVALID_CONFIG`). Must be

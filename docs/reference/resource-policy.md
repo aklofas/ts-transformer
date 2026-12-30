@@ -9,10 +9,10 @@ queue table before it ships.
 
 | Bound | Default | Where |
 |---|---|---|
-| Sessions per server | 64 | `RtspServerBuilder::max_sessions` |
+| Sessions per server | 64 in Rust and C, 100 in Python and the JVM | `RtspServerBuilder::max_sessions` |
 | Reader sessions per server | no cap | `RtspServerBuilder::max_readers` |
 | Time an ended connection may hold undelivered bytes | 10 s | `RtspServerBuilder::undelivered_timeout` |
-| Ended connections followed at once, beside the live ones | 64 | `RtspServerBuilder::max_sessions` |
+| Ended connections followed at once, beside the live ones | as many as the sessions: 64 in Rust and C, 100 in Python and the JVM | `RtspServerBuilder::max_sessions` |
 | Time a peer may take nothing while a write to it waits | 30 s | `RtspServerBuilder::write_timeout` |
 | Kernel buffers of an RTSP connection that neither plays nor records over it | 64 KiB asked each way | fixed |
 | Kernel receive buffer of a publisher's connection | 0: the system's own sizing on Linux and Android with kernel 5.15 or later, 1 MiB there with an older kernel, 2 MiB on every other system | `RtspServerBuilder::publisher_recv_buffer` |
@@ -23,7 +23,7 @@ queue table before it ships.
 | On-demand publish mounts not yet taken | 64 | `accept_unregistered_publishers` |
 | On-demand publish mounts in the table | 256 | `accept_unregistered_publishers` |
 | Application queue of a publish mount | 6 577 frames (about 8.7 MB) | one maximum access unit plus 64 frames |
-| Reader fan-out per mount | 256 frames, at most 8 192 (a value that is not a power of two is rounded up to one); 56 bytes a frame (64 on macOS) from the start, up to about 1.4 KB while a reader lags | `RtspServerBuilder::fanout_capacity` |
+| Reader fan-out per mount | 256 frames, at most 8 192 (a value that is not a power of two is rounded up to one); 56 bytes a frame (64 on macOS) from the start, up to about 1.4 KB while a reader lags, and up to 65 424 bytes more for the whole ring when the publisher sends MPEG-TS | `RtspServerBuilder::fanout_capacity` |
 
 ## Memory a connected publisher can hold
 
@@ -40,16 +40,21 @@ hold, at worst:
 | the application queue (6 577 × 1 328 B) | 8 734 256 |
 | **total** | **46 979 064 (about 47.0 MB)** |
 
-At the default 64 sessions that is about 3.0 GB. These figures are computed
+At the default 64 sessions of Rust and C that is about 3.0 GB, at the default
+100 of Python and the JVM about 4.7 GB. These figures are computed
 and test-pinned in one place in the source; change a bound there and this
 table with it.
 
-The total counts the media buffers only. Each session also holds its RTSP
+The total counts the media buffers listed only. Each session also holds its RTSP
 read buffer, which a request can grow to about 1.1 MB (64 KiB of headers
 plus a body of up to 1 MiB; the buffer grows by doubling, so it can take
 2 MiB for that), and a publisher whose tracks use UDP holds two
-64 KiB receive buffers (RTP and RTCP) per track. Allocator slack and the
-parsed SDP come on top.
+64 KiB receive buffers (RTP and RTCP) per track. Three small media buffers
+come on top: the header of the PES in the scratch (14 bytes), the 1 316-byte
+buffer the re-muxed packets are cut in, and the KLV unit being reassembled (at
+most 65 527 bytes), 66 857 bytes in all. So do the copy of a request's body
+while the request is handled (up to 1 MiB), allocator slack and the parsed
+SDP.
 
 The read buffer starts at 8 KiB, and the server reads at most 4 096 bytes at a
 time into it. A publisher that records over the connection itself
@@ -168,7 +173,7 @@ Rust takes a `Duration`, C seconds, Python and the JVM milliseconds.
 
 | Queue | Bound | When full | Counter |
 |---|---|---|---|
-| Sessions | `max_sessions`, 64 | refuse: the new connection is closed | none; a warning is logged and `ServerStats::active_sessions` reads the occupancy |
+| Sessions | `max_sessions`, 64 (Python and the JVM: 100) | refuse: the new connection is closed | none; a warning is logged and `ServerStats::active_sessions` reads the occupancy |
 | Reader sessions | `max_readers`, no cap by default | refuse: the SETUP is answered `453` and the connection is closed | none; a warning is logged |
 | Reader fan-out, per mount | `fanout_capacity` rounded up to a power of two, 256 frames, at most 8 192 | drop oldest for the lagging reader; other readers are unaffected | `frames_dropped_total` on a local mount, `frames_dropped_readers` on a publish mount |
 | Publish-mount application queue | 6 577 frames | drop newest; the publisher is never blocked | `frames_dropped_app` |
@@ -273,7 +278,10 @@ connection found above its limit at three checks in a row, each at least a
 second after the one before, is reset, logged with the peer's address and
 counted in `ServerStats::connections_reset_send_memory`. The limit is the
 largest size the system has reported for the send buffer since the server last
-set or opened it (Linux reports twice the size asked) plus 256 KiB. What one
+set or opened it (Linux reports twice the size asked) plus 256 KiB. After such
+a change, as at a PLAY or at the end of a role on a connection that stays, a
+larger size from before it still counts until a check finds the queue under the
+new limit, because what one role has queued outlives it. What one
 connection can make the kernel hold is therefore that limit plus what its peer
 adds in the two to three seconds until the third check, more on a loaded
 server; a peer that keeps going back under the limit is the exception (see
@@ -331,14 +339,16 @@ resets it at its third check).
 
 For the whole server, by calculation from the first table, so for peers that
 do not make the system cut their queues up (live connections, then as many
-ended ones, which hold their send side only; those without a credential are
-counted in full, at 0.33 MB each). For each peer that does, count the figures
+ended ones, which hold their send side only). The column without a credential
+takes 0.33 MB for each connection, live or ended, a little above the 0.29 MB
+measured. For each peer that does, count the figures
 of the paragraph above instead.
 
 | `max_sessions` | Without a credential | Readers | Readers at 1 MiB |
 |---|---|---|---|
 | 16 | 5 + 5 MB | 70 + 68 MB | 37 + 35 MB |
 | 64 | 21 + 21 MB | 282 + 273 MB | 147 + 138 MB |
+| 100 | 33 + 33 MB | 440 + 426 MB | 230 + 216 MB |
 | 256 | 84 + 84 MB | 1.1 + 1.1 GB | 589 + 553 MB |
 
 A connection without a credential can hold more in the process than in the
@@ -442,7 +452,7 @@ Windows the system keeps them as long as it does for any closed socket.
 | Queue | Bound | When full | Counter |
 |---|---|---|---|
 | Bytes an ended connection holds in the kernel | the send size it had (see [Live connections](#live-connections-of-the-rtsp-server)), for `undelivered_timeout` | the connection is reset when the time has passed since its end | `ServerStats::connections_reset_undelivered`; one warning with the peer's address |
-| Ended connections followed at once (Linux and Android) | `max_sessions`, 64 | those whose peer has caught up or is gone are let go; if that makes no room, the oldest of the source (IPv4 address, IPv6 /64) with the most is reset before its time; above 256 the first step waits for the next look, see below | the same two |
+| Ended connections followed at once (Linux and Android) | `max_sessions`, 64 (Python and the JVM: 100) | those whose peer has caught up or is gone are let go; if that makes no room, the oldest of the source (IPv4 address, IPv6 /64) with the most is reset before its time; above 256 the first step waits for the next look, see below | the same two |
 
 A held connection takes no session and no reader slot, so `active_sessions`
 does not show it, and `stop()` does not wait for it. It is read on, discarding,
@@ -450,12 +460,13 @@ up to 1 MiB. One that cannot be held, because the process has no descriptor
 or thread left, is reset at its end and counted.
 
 So a server can hold the send buffers of `max_sessions` live and as many ended
-connections, one descriptor each. At the defaults that is 128 connections: a
+connections, one descriptor each. At the defaults that is 128 connections in
+Rust and C (200 in Python and the JVM): a
 reader that stops reading left about 1.8 MB on Linux with the kernel's own
 sizing (measured on loopback), 229 MB for 128 of them, and at the usual
 `tcp_wmem` maximum of 4 MiB about 512 MiB; the table under [What one
 connection holds in the kernel](#what-one-connection-holds-in-the-kernel)
-counts 282 + 273 MB at a 50 ms round trip, the live ones' received bytes
+counts 282 + 273 MB for 64 + 64 at a 50 ms round trip, the live ones' received bytes
 included. That maximum counts the kernel's own overhead too, so it holds fewer
 bytes of media: the 1.8 MB took about 1.7 times as much memory. The limit
 counts connections and not bytes; `max_sessions`, `max_readers` and
