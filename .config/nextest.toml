@@ -111,6 +111,13 @@ slow-timeout = { period = "10s", terminate-after = 2 }
 filter = "package(=tst-rtp) & test(=rtsp::client::push::tests::ended::linux::own_loopback::many_ends_within_a_round_trip_are_all_in_order)"
 success-output = "immediate"
 
+[[profile.default.overrides]]
+# This test says on standard output how many connections the system holds
+# for a listener that accepts nothing, which nextest hides on a PASS. Sets
+# ONLY success-output: group and budget resolve from the overrides above.
+filter = "package(=tst-hls) & test(=http_server::tests::the_listen_queue_of_a_loopback_listener_says_how_many_connections_it_holds)"
+success-output = "immediate"
+
 [profile.sanitizer]
 # Sanitizer runs (.github/workflows/sanitizers.yml): ASan is ~2x slower and
 # TSan 5-15x, so the default profile's budgets would kill healthy tests.

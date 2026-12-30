@@ -2688,6 +2688,71 @@ mod tests {
         });
     }
 
+    /// How many connections the system holds for a listener of this server
+    /// that accepts nothing, said on standard output: a system may cut the
+    /// length asked for, each by a rule of its own. A connection the queue
+    /// has no room for is not taken until its client repeats the connect,
+    /// or is refused.
+    #[test]
+    fn the_listen_queue_of_a_loopback_listener_says_how_many_connections_it_holds() {
+        /// Where the count stops: past the length asked for.
+        const MOST: usize = LISTEN_QUEUE as usize + 1_000;
+        const BOUND: Duration = Duration::from_millis(500);
+        // Each waiting connection is a descriptor of this process; the soft
+        // limit may be as low as 256, macOS's default.
+        #[cfg(unix)]
+        {
+            let want = MOST as libc::rlim_t + 200;
+            let mut l = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: both calls read or write one `rlimit` through a valid
+            // pointer.
+            unsafe {
+                if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) == 0 && l.rlim_cur < want {
+                    l.rlim_cur = want.min(l.rlim_max);
+                    libc::setrlimit(libc::RLIMIT_NOFILE, &l);
+                }
+            }
+        }
+        let (held, end) = on_a_runtime(async {
+            let listener = listen("127.0.0.1:0".parse().unwrap()).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut waiting = Vec::new();
+            let end = loop {
+                if waiting.len() == MOST {
+                    break "and has room for more".to_string();
+                }
+                match tokio::time::timeout(BOUND, TcpStream::connect(addr)).await {
+                    Ok(Ok(s)) => waiting.push(s),
+                    Ok(Err(e)) => break format!("the next connect failed: {e}"),
+                    Err(_) => break format!("the next was not taken within {BOUND:?}"),
+                }
+            };
+            // The listener goes first, so each waiting connection is reset
+            // and leaves no port in its closing wait.
+            drop(listener);
+            (waiting.len(), end)
+        });
+        println!(
+            "ran: listen queue holds {held} connections not yet accepted, {LISTEN_QUEUE} asked for ({end})"
+        );
+        assert!(held >= 1, "{end}");
+        #[cfg(target_os = "linux")]
+        {
+            let most: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .expect("net.core.somaxconn");
+            let least = most.min(LISTEN_QUEUE as usize);
+            assert!(
+                held >= least,
+                "{held} held, {least} expected (net.core.somaxconn is {most}): {end}",
+            );
+        }
+    }
+
     fn on_a_runtime<T>(f: impl Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
