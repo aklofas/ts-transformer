@@ -1067,8 +1067,9 @@ timeout; connection reset" with the reader's address, and
 10 s by default, to take what the server's kernel still held for it when the
 connection ended. On Linux and Android the server then resets the connection.
 With the log line "no descriptor or thread left to follow an ended connection
-with undelivered bytes" the process had used up its file descriptors, and the
-connection was reset at its end. With "connection reset to make room" as many
+with undelivered bytes" the process had no file descriptor left for the
+connection, or could not start the thread that follows ended connections, and
+the connection was reset at its end. With "connection reset to make room" as many
 ended connections as `max_sessions` were waiting, and this one was the oldest
 of the address (or IPv6 /64) that had the most of them. With `max_sessions`
 above 256 another one may have been done at that moment and not yet let go.
