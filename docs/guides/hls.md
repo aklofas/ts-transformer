@@ -365,14 +365,15 @@ wait, unaccepted, in the listen queue. A connection that waits there is not
 the server's yet: none of the limits above applies to it, no statistic counts
 it, and its receive buffer is set to 64 KiB only when it is accepted. The
 server asks for a queue of 4 096 connections; the system may cut that (Linux
-to `net.core.somaxconn`; macOS and Windows not measured). Each newcomer waits
-its turn behind those ahead of it, and one that comes to a full queue is not
-taken: its client repeats the connect a second or more later, or gives up
-(measured on loopback against 2 048 clients that connect, send nothing and
-connect again as soon as they are closed, at a cap of 64: 1 984 of them waited
-and a client that sent its request with its connect was answered within
-84 ms; with a queue of 1 024, in nine runs 27 of its 900 connects took a
-second or more, and in a tenth a connect failed).
+to `net.core.somaxconn`; macOS to `kern.ipc.somaxconn`, 128 unless it was
+raised; Windows held 200 when measured). Each newcomer waits its turn behind
+those ahead of it, and one that comes to a full queue is not taken: its client
+repeats the connect a second or more later, or gives up (measured on loopback
+against 2 048 clients that connect, send nothing and connect again as soon as
+they are closed, at a cap of 64: 1 984 of them waited and a client that sent
+its request with its connect was answered within 84 ms; with a queue of 1 024,
+in nine runs 27 of its 900 connects took a second or more, and in a tenth a
+connect failed).
 
 A newcomer never takes a stalled place of its own source, so clients that read
 nothing and connect again cannot take each other's places before others can.

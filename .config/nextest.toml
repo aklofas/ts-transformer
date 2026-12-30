@@ -112,10 +112,12 @@ filter = "package(=tst-rtp) & test(=rtsp::client::push::tests::ended::linux::own
 success-output = "immediate"
 
 [[profile.default.overrides]]
-# This test says on standard output how many connections the system holds
-# for a listener that accepts nothing, which nextest hides on a PASS. Sets
-# ONLY success-output: group and budget resolve from the overrides above.
-filter = "package(=tst-hls) & test(=http_server::tests::the_listen_queue_of_a_loopback_listener_says_how_many_connections_it_holds)"
+# The first test says on standard output how many connections the system
+# holds for a listener that accepts nothing; the second says that it ran, or
+# on standard error that the system has no IPv6 loopback. nextest hides both
+# on a PASS. Sets ONLY success-output: group and budget resolve from the
+# overrides above.
+filter = "package(=tst-hls) & (test(=http_server::tests::the_listen_queue_of_a_loopback_listener_says_how_many_connections_it_holds) | test(=http_server::tests::a_server_bound_to_the_ipv6_loopback_serves_its_playlist))"
 success-output = "immediate"
 
 [profile.sanitizer]

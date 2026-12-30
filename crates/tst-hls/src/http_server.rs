@@ -313,7 +313,8 @@ struct Server {
 /// closed, so clients that connect faster than the server takes them fill
 /// this queue, and a client that finds it full has its connect answered
 /// only when it is repeated, a second or more later. The system may cut
-/// the length (Linux: to `net.core.somaxconn`).
+/// the length (Linux: to `net.core.somaxconn`; macOS: to
+/// `kern.ipc.somaxconn`).
 const LISTEN_QUEUE: u32 = 4096;
 
 /// The server's listening socket on `bind`.
@@ -2834,6 +2835,7 @@ mod tests {
             answer.starts_with("HTTP/1.1 200 ") && answer.contains("#EXTM3U"),
             "{answer:?}"
         );
+        println!("ran: a server on {addr} served its playlist");
         drop(p);
         let _ = std::fs::remove_dir_all(dir);
     }
