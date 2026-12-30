@@ -709,7 +709,9 @@ impl Transport for TcpTransport {
     /// An ordinary close: over `tcps://` it writes the TLS records rustls
     /// still holds and the `close_notify` while the send buffer takes them,
     /// until the kernel has taken none of them for its bound (twice the
-    /// connection's smoothed round trip, at least 250 ms and at most 5 s)
+    /// connection's smoothed round trip, at least 250 ms and at most 5 s;
+    /// always 250 ms on Android and wherever else the system gives no
+    /// round trip, so a sender on a long path gives up sooner there)
     /// or 5 s after the close began, discarding what the peer sends
     /// meanwhile as it arrives (past 16 MiB or 4 096 reading passes, once
     /// every 10 ms). It then shuts down the write side and reads on,
