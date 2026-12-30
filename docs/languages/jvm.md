@@ -2889,8 +2889,9 @@ try (RtspServer server = RtspServer.start(cfg);
   means no readers at all (an ingest-only server), while `maxSessions(0)` is
   refused by `build()`; a cap at or above `maxSessions` protects nothing,
   only one below it keeps connections free for publishers; a connection
-  without a session still holds one of the `maxSessions` for up to 30 s, so
-  a publisher's connection is not promised.
+  without a session still holds one of the `maxSessions` for up to 30 s (on
+  an `rtsps://` server up to 30 s more before that, for its TLS handshake),
+  so a publisher's connection is not promised.
 - **Mount errors are `RtspException`.** All `pushVideo`/`pushKlv`/
   `pushAudio`/`pushSubtitle`/`pushData` calls on `MountHandle` throw `RtspException` of kind
   `MOUNT` when the muxer refuses the frame (e.g. a stream the config does not

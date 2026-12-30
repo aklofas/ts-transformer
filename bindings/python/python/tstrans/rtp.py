@@ -279,7 +279,8 @@ class RtspServerConfig:
     With a cap below `max_sessions` readers cannot use up every connection
     of a server that also takes publishers; a cap at or above
     `max_sessions` protects nothing. A connection without a session still
-    holds one of the `max_sessions` for up to 30 s, so a publisher's
+    holds one of the `max_sessions` for up to 30 s (on an `rtsps://` server
+    up to 30 s more before that, for its TLS handshake), so a publisher's
     connection is not promised. `allow_udp_media=True` on an `rtsps://`
     server re-opens the unencrypted path whatever the cap: the cap does not
     change what readers are sent over."""

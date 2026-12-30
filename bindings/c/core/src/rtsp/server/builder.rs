@@ -371,8 +371,9 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_max_sessions(
 /// so readers cannot use up every connection of a server that also takes
 /// publishers; a cap at or above `max_sessions` protects nothing. A
 /// connection without a session still holds one of the `max_sessions`
-/// until its 30 s admission deadline, so a publisher's connection is not
-/// promised. The last call wins.
+/// until its 30 s admission deadline, which on an `rtsps://` server starts
+/// after the TLS handshake (up to 30 s more), so a publisher's connection is
+/// not promised. The last call wins.
 ///
 /// Must be called before `tst_rtsp_server_builder_start`. A NULL `builder`
 /// sets last-error `TST_E_INVALID_CONFIG`.
