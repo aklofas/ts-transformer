@@ -511,13 +511,15 @@ slow receiver holds longer. A receiver that takes
 nothing for that bound, or has not taken everything 5 s into the close,
 still loses what TLS had not written, and `finish()` says so.
 
-`finish()` also reports a connection that data from the receiver reset
-before the end of that wait, with bytes still unsent (`Broken`, or
-`ExplicitClose` after the caller's cancel). It cannot report what happens
-later. The kernel goes on sending what it holds after the wait, but a
-receiver that sends data then is answered with a reset and loses the rest,
-and `finish()` has returned `Ok` by then. So over TCP an `Ok` does not
-confirm that the receiver has everything.
+`finish()` also reports a connection the receiver reset before the end of
+that wait, and one whose receiver kept sending past the close's limit
+(16 MiB or 16 384 reads), when bytes were still unsent (on macOS and
+Windows, which give no such count: when the last send had met a full send
+buffer): `Broken`, or `ExplicitClose` after the caller's cancel. It cannot
+report what happens later. The kernel goes on sending what it holds after
+the wait, but a receiver that sends data then is answered with a reset and
+loses the rest, and `finish()` has returned `Ok` by then. So over TCP an
+`Ok` does not confirm that the receiver has everything.
 
 ## Cancel coverage by transport
 
