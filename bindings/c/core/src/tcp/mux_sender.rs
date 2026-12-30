@@ -96,8 +96,8 @@ pub unsafe extern "C" fn tst_tcp_mux_sender_open(
 /// Safe to call with `NULL` (no-op).
 ///
 /// Close is cancel-first and abortive: packets still buffered are
-/// discarded. Call `tst_tcp_mux_sender_finish` first for a lossless end of
-/// stream.
+/// discarded. Call `tst_tcp_mux_sender_finish` first and check its result:
+/// it sends what is still buffered and reports the loss it can see.
 ///
 /// The connection then closes in order: the close waits for the receiver
 /// to take what was sent, up to twice the round trip (250 ms to 5 s),

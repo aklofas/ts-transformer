@@ -348,9 +348,10 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_basic_auth(
 /// no path and no trailing slash, written as the browser sends it. Not
 /// called, the server sends no CORS header.
 ///
-/// With it every response carries `Access-Control-Allow-Origin`, and a
-/// browser's preflight is answered before authentication; every other
-/// request still needs the credentials of
+/// With it every response to a request that parses carries
+/// `Access-Control-Allow-Origin` (the `400` and `431` to one that does not
+/// carry none), and a browser's preflight is answered before
+/// authentication; every other request still needs the credentials of
 /// `tst_hls_publisher_builder_basic_auth`. Text that is no origin makes
 /// `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`.
 ///

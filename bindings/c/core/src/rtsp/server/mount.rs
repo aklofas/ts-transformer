@@ -160,7 +160,7 @@ pub unsafe extern "C" fn tst_rtsp_server_add_unicast_mount(
 /// After a successful call, the server spawns a background task that drains
 /// the mount's broadcast channel and sends RTP packets to the multicast
 /// `group` address. Connecting clients that SETUP against `path` receive the
-/// same group address, TTL, and optional interface in the `Transport:` header
+/// same group address, port and TTL in the `Transport:` header
 /// so they can join the group and receive the shared stream.
 ///
 /// `group` must be a NUL-terminated `<ip>:<port>` string (IPv4 or IPv6

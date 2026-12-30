@@ -55,11 +55,16 @@ pub struct TstRtspCancelHandle {
 /// Snapshot aggregate server stats into `*out`.
 ///
 /// `out` must be a non-NULL pointer to a caller-allocated
-/// `tst_server_stats_t` struct. The struct is filled atomically from the
-/// server's internal counters and returned by value (the caller owns the
-/// memory). The server must be live (not freed); the call is safe after
-/// `tst_rtsp_server_stop` as long as `tst_rtsp_server_free` has not been
-/// called yet.
+/// `tst_server_stats_t` struct (the caller owns the memory). The fields are
+/// read one by one from the running server's counters, so they need not all
+/// describe the same moment.
+///
+/// While `tst_rtsp_server_stop` runs on another thread this call waits for
+/// it to end, and after a stop it returns `TST_E_CLOSED`: read the last
+/// numbers before the stop. Three counters neither wait nor end with the
+/// server: `tst_rtsp_server_connections_reset_undelivered`,
+/// `tst_rtsp_server_write_timeouts` and
+/// `tst_rtsp_server_connections_reset_send_memory`.
 ///
 /// Returns 0 (`TST_E_SUCCESS`) on success, negative `TST_E_*` on failure.
 ///
@@ -112,14 +117,15 @@ pub unsafe extern "C" fn tst_rtsp_server_get_stats(
 /// on port `0` reports the port the kernel picked. 64 bytes holds any IPv4
 /// or IPv6 socket address.
 ///
-/// Same convention as `tst_hls_publisher_local_addr`: returns the number of
+/// Returns the number of
 /// bytes written **excluding** the NUL terminator on success, or a negative
 /// `TST_E_*` code: `TST_E_INVALID_CONFIG` if `server` or `buf` is NULL,
 /// `TST_E_INVALID_CONFIG` with a "buffer too small" message if `buf_len`
 /// cannot hold the address plus its NUL terminator (`buf_len == 0`
-/// included; nothing is written), or `TST_E_CLOSED` after
-/// `tst_rtsp_server_stop` (the code every other server getter returns once
-/// stopped).
+/// included; nothing is written; `tst_hls_publisher_local_addr` answers
+/// `TST_E_HLS_CONFIG` there), or `TST_E_CLOSED` after
+/// `tst_rtsp_server_stop`. It waits for a stop in progress on another
+/// thread.
 ///
 /// # Safety
 ///
@@ -280,8 +286,10 @@ pub unsafe extern "C" fn tst_rtsp_cancel_handle_free(handle: *mut TstRtspCancelH
 /// From the moment `stop` begins the server accepts no new connection, apart
 /// from at most the one accept already in progress, which is ended with the
 /// sessions. `stop` waits up to 500 ms for the listening socket to close, so
-/// after a graceful stop that ran to its end it is closed when `stop`
-/// returns; after a hard cancel it closes within 100 ms instead. A
+/// after a graceful stop it is closed when `stop` returns, unless the
+/// server's runtime was too busy to close it in that time (it then closes as
+/// soon as the runtime gets to it); after a hard cancel it closes a moment
+/// after the runtime notices the cancel, which it looks for every 100 ms. A
 /// connection still waiting in the socket's backlog when it closes is reset
 /// without an answer.
 ///
@@ -296,7 +304,15 @@ pub unsafe extern "C" fn tst_rtsp_cancel_handle_free(handle: *mut TstRtspCancelH
 ///    scheduling margin.
 /// 4. Shuts each session's write half (at most 500 ms per session, serially).
 /// 5. Sets the inner `Option` to `None` (other calls on this handle
-///    then return `TST_E_CLOSED`; a second `stop` returns `TST_E_SUCCESS`).
+///    then return `TST_E_CLOSED`; a second `stop` returns `TST_E_SUCCESS`,
+///    and `tst_rtsp_server_cancel_handle` and the three counters
+///    `tst_rtsp_server_connections_reset_undelivered`,
+///    `tst_rtsp_server_write_timeouts` and
+///    `tst_rtsp_server_connections_reset_send_memory` go on working).
+///
+/// A call made on this handle while the stop runs waits for it to end, but
+/// for the same four. A `tst_rtsp_server_next_publisher` that was already
+/// waiting wakes with `TST_E_CLOSED`.
 ///
 /// `stop` retires the server; the runtime shuts down (at most 5 s) when
 /// the last reference drops, which may be inside `tst_rtsp_server_free` or

@@ -13,7 +13,9 @@
  * data-path call is parked. `_close` / `_free` and consuming conversions
  * require that no other call on the handle is in flight: cancel, wait for
  * the parked call to return, then free. Slot-backed handles serialise
- * their data-path calls through an internal mutex; builders are
+ * their data-path calls through an internal mutex, and a statistics
+ * getter whose text does not say otherwise takes it too: it waits for the
+ * call in progress. Builders are
  * single-thread objects. A TstHlsServerHandle has no internal lock:
  * serialise every call on one serving handle yourself. In a build
  * without std (the offline handles on firmware), the internal lock is a
@@ -1484,7 +1486,9 @@ typedef struct tst_rtsp_publish_mount_t tst_rtsp_publish_mount_t;
  * or implicitly via Drop (hard cancel).
  *
  * The inner `Mutex<Option<…>>` gives close-idempotence: after `_stop` the
- * `Option` is `None` and later calls return `TST_E_CLOSED`; `_free` releases
+ * `Option` is `None` and later calls return `TST_E_CLOSED`, but for a second
+ * `_stop` (0), `_cancel_handle` and the three connection-reset counters, which
+ * do not use the `Option`; `_free` releases
  * the allocation, and any later call is undefined behaviour.
  * This mirrors the `TstRtspSession` shape used in the client surface.
  *
@@ -3496,9 +3500,10 @@ int tst_hls_publisher_builder_basic_auth(struct TstHlsPublisherBuilder *b,
  * no path and no trailing slash, written as the browser sends it. Not
  * called, the server sends no CORS header.
  *
- * With it every response carries `Access-Control-Allow-Origin`, and a
- * browser's preflight is answered before authentication; every other
- * request still needs the credentials of
+ * With it every response to a request that parses carries
+ * `Access-Control-Allow-Origin` (the `400` and `431` to one that does not
+ * carry none), and a browser's preflight is answered before
+ * authentication; every other request still needs the credentials of
  * `tst_hls_publisher_builder_basic_auth`. Text that is no origin makes
  * `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`.
  *
@@ -3974,16 +3979,22 @@ int tst_hls_publisher_builder_min_send_rate(struct TstHlsPublisherBuilder *b,
  * ends: the server stays up so clients can request the full playlist and
  * all segment files until the returned handle is shut down or freed.
  *
- * Consumes the publisher's inner on **both success and failure** — the
+ * With `p` and `out` both non-null it consumes the publisher's inner on
+ * **both success and failure** — the
  * `TstPublisher` handle is left allocated but terminal regardless of the
- * return code (subsequent push/cut/stats calls return `TST_E_HLS_FINISHED`);
+ * return code (subsequent push and cut calls and `tst_publisher_get_stats`
+ * return `TST_E_HLS_FINISHED`, the `tst_hls_publisher_*` getters
+ * `TST_E_HLS_CONFIG`);
  * the caller must still `tst_publisher_free` it and must not reuse it after
- * a failure return.
+ * a failure return. A null `p` or `out` consumes nothing: the publisher
+ * goes on as before.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `p` or `out` is null,
- * `TST_E_HLS_FINISHED` if the publisher was already finished, or another
- * negative `TST_E_*` code on failure (e.g. the HTTP server was not
- * running, or a filesystem error writing the terminal playlist). The
+ * `TST_E_HLS_FINISHED` if the publisher was already finished,
+ * `TST_E_HLS_CONFIG` if it was built without a server (the terminal
+ * playlist is written all the same), or another
+ * negative `TST_E_*` code on failure (e.g. a filesystem error writing the
+ * terminal playlist). The
  * returned handle (written to `*out` only on success) must eventually be
  * freed with [`tst_hls_server_handle_free`].
  *
@@ -7320,8 +7331,9 @@ int tst_param_sets_get(const struct tst_param_sets_t *p,
  *
  * This consumes the inner publisher but leaves the handle allocated —
  * the caller must still `tst_publisher_free` it. After finish the handle
- * is terminal: subsequent push/cut/stats calls return
- * `TST_E_HLS_FINISHED`. Calling `_finish` twice returns
+ * is terminal: subsequent push and cut calls and `tst_publisher_get_stats`
+ * return `TST_E_HLS_FINISHED`, the `tst_hls_publisher_*` getters
+ * `TST_E_HLS_CONFIG`. Calling `_finish` twice returns
  * `TST_E_HLS_FINISHED` the second time.
  *
  * Returns 0 on success, a negative `TST_E_*` code on failure.
@@ -8149,8 +8161,8 @@ struct TstRistDemuxReceiver *tst_rist_demux_receiver_open(const char *url,
  * Safe to call with `NULL` (no-op).
  *
  * Close is cancel-first and abortive: packets still buffered are
- * discarded. Call `tst_rist_mux_sender_finish` first for a lossless end of
- * stream.
+ * discarded. Call `tst_rist_mux_sender_finish` first and check its result:
+ * it sends what is still buffered and reports the loss it can see.
  *
  * # Safety
  *
@@ -9293,8 +9305,8 @@ struct TstRtpDemuxReceiver *tst_rtp_demux_receiver_open(const char *url,
  * Safe to call with `NULL` (no-op).
  *
  * Close is cancel-first and abortive: packets still buffered are
- * discarded. Call `tst_rtp_mux_sender_finish` first for a lossless end of
- * stream.
+ * discarded. Call `tst_rtp_mux_sender_finish` first and check its result:
+ * it sends what is still buffered and reports the loss it can see.
  *
  * # Safety
  *
@@ -11086,7 +11098,7 @@ int tst_rtsp_publish_mount_publisher_info(const struct tst_rtsp_publish_mount_t 
  * After a successful call, the server spawns a background task that drains
  * the mount's broadcast channel and sends RTP packets to the multicast
  * `group` address. Connecting clients that SETUP against `path` receive the
- * same group address, TTL, and optional interface in the `Transport:` header
+ * same group address, port and TTL in the `Transport:` header
  * so they can join the group and receive the shared stream.
  *
  * `group` must be a NUL-terminated `<ip>:<port>` string (IPv4 or IPv6
@@ -11575,8 +11587,10 @@ void tst_rtsp_server_builder_graceful_shutdown_drain_ms(struct TstRtspServerBuil
  * `TST_E_INVALID_CONFIG`). Configure the server's credential with
  * `_auth_basic` or `_auth_digest_*`.
  * The URL says only where to listen: one that carries a path other than
- * `/`, or a query (an empty `?` included), is taken by this call and
- * refused by `tst_rtsp_server_builder_start` in the same way. Add mounts
+ * `/`, or a query of a client's own keys (`?transport=tcp`; an empty `?`
+ * included), is taken by this call and
+ * refused by `tst_rtsp_server_builder_start` in the same way. A query with
+ * any other key (`?foo=1`) is refused by this call. Add mounts
  * with the `tst_rtsp_server_add_*_mount` calls; whether media may go over
  * UDP is `tst_rtsp_server_builder_allow_udp_media`, not `?transport=`.
  *
@@ -11588,7 +11602,8 @@ void tst_rtsp_server_builder_graceful_shutdown_drain_ms(struct TstRtspServerBuil
  *
  * Returns a non-NULL builder pointer on success, or NULL with the
  * thread-local last-error populated on failure (bad URL, non-IP-literal
- * host, or a panic caught inside the call; an allocation failure aborts
+ * host, a query key that is not a client's, or a panic caught inside the
+ * call; an allocation failure aborts
  * the process).  The caller must eventually pass the
  * pointer to `tst_rtsp_server_builder_start` (which consumes it) or
  * `tst_rtsp_server_builder_free` (which discards it).
@@ -11766,13 +11781,16 @@ void tst_rtsp_server_builder_reader_send_buffer(struct TstRtspServerBuilder *bui
  * message. A setting of the builder that the build refuses (a bind URL
  * that carries a user name or a password, a path other than `/` or a
  * query; an `_auth_basic` user name that contains `:`; an empty `_auth_*`
- * user name) reads `TST_E_INVALID_CONFIG` with a message that contains
+ * user name; a fan-out capacity, an undelivered or write timeout, a
+ * publisher receive buffer or a reader send buffer outside its range)
+ * reads `TST_E_INVALID_CONFIG` with a message that contains
  * "invalid server config".
  *
  * Returns a non-NULL `tst_rtsp_server_t*` on success, NULL on failure.
  * The returned pointer must eventually be freed:
- * - Call `tst_rtsp_server_stop` for graceful shutdown (sends RFC 7826
- *   Notice 5402 "Server-Initiated TEARDOWN" to each active session), then
+ * - Call `tst_rtsp_server_stop` for graceful shutdown (sends the
+ *   `Notice: 5402` `ANNOUNCE`, "Server-Initiated TEARDOWN", a convention of
+ *   deployed servers, in no RFC, to each active session), then
  *   `tst_rtsp_server_free` to release the handle.
  * - Or simply `tst_rtsp_server_free` for a hard-cancel Drop path.
  *
@@ -11794,8 +11812,9 @@ void tst_rtsp_server_builder_reader_send_buffer(struct TstRtspServerBuilder *bui
  * `cert` must point to `cert_len` bytes of PEM-encoded certificate data
  * (one or more X.509 certificates in `-----BEGIN CERTIFICATE-----` /
  * `-----END CERTIFICATE-----` blocks, leaf first).  `key` must point to
- * `key_len` bytes of a PEM-encoded PKCS#8 or SEC1 private key in
- * `-----BEGIN PRIVATE KEY-----` / `-----END PRIVATE KEY-----` form.
+ * `key_len` bytes of a PEM-encoded, unencrypted private key: PKCS#8
+ * (`-----BEGIN PRIVATE KEY-----`), PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`)
+ * or SEC1 (`-----BEGIN EC PRIVATE KEY-----`). The first one found is used.
  *
  * Both buffers are copied immediately; the caller's pointers need not
  * outlive this call.
@@ -12012,11 +12031,16 @@ void tst_rtsp_server_builder_undelivered_timeout_ms(struct TstRtspServerBuilder 
  * Snapshot aggregate server stats into `*out`.
  *
  * `out` must be a non-NULL pointer to a caller-allocated
- * `tst_server_stats_t` struct. The struct is filled atomically from the
- * server's internal counters and returned by value (the caller owns the
- * memory). The server must be live (not freed); the call is safe after
- * `tst_rtsp_server_stop` as long as `tst_rtsp_server_free` has not been
- * called yet.
+ * `tst_server_stats_t` struct (the caller owns the memory). The fields are
+ * read one by one from the running server's counters, so they need not all
+ * describe the same moment.
+ *
+ * While `tst_rtsp_server_stop` runs on another thread this call waits for
+ * it to end, and after a stop it returns `TST_E_CLOSED`: read the last
+ * numbers before the stop. Three counters neither wait nor end with the
+ * server: `tst_rtsp_server_connections_reset_undelivered`,
+ * `tst_rtsp_server_write_timeouts` and
+ * `tst_rtsp_server_connections_reset_send_memory`.
  *
  * Returns 0 (`TST_E_SUCCESS`) on success, negative `TST_E_*` on failure.
  *
@@ -12039,14 +12063,15 @@ void tst_rtsp_server_builder_undelivered_timeout_ms(struct TstRtspServerBuilder 
  * on port `0` reports the port the kernel picked. 64 bytes holds any IPv4
  * or IPv6 socket address.
  *
- * Same convention as `tst_hls_publisher_local_addr`: returns the number of
+ * Returns the number of
  * bytes written **excluding** the NUL terminator on success, or a negative
  * `TST_E_*` code: `TST_E_INVALID_CONFIG` if `server` or `buf` is NULL,
  * `TST_E_INVALID_CONFIG` with a "buffer too small" message if `buf_len`
  * cannot hold the address plus its NUL terminator (`buf_len == 0`
- * included; nothing is written), or `TST_E_CLOSED` after
- * `tst_rtsp_server_stop` (the code every other server getter returns once
- * stopped).
+ * included; nothing is written; `tst_hls_publisher_local_addr` answers
+ * `TST_E_HLS_CONFIG` there), or `TST_E_CLOSED` after
+ * `tst_rtsp_server_stop`. It waits for a stop in progress on another
+ * thread.
  *
  * # Safety
  *
@@ -12148,8 +12173,10 @@ int tst_rtsp_server_next_publisher(struct TstRtspServer *server,
  * From the moment `stop` begins the server accepts no new connection, apart
  * from at most the one accept already in progress, which is ended with the
  * sessions. `stop` waits up to 500 ms for the listening socket to close, so
- * after a graceful stop that ran to its end it is closed when `stop`
- * returns; after a hard cancel it closes within 100 ms instead. A
+ * after a graceful stop it is closed when `stop` returns, unless the
+ * server's runtime was too busy to close it in that time (it then closes as
+ * soon as the runtime gets to it); after a hard cancel it closes a moment
+ * after the runtime notices the cancel, which it looks for every 100 ms. A
  * connection still waiting in the socket's backlog when it closes is reset
  * without an answer.
  *
@@ -12164,7 +12191,15 @@ int tst_rtsp_server_next_publisher(struct TstRtspServer *server,
  *    scheduling margin.
  * 4. Shuts each session's write half (at most 500 ms per session, serially).
  * 5. Sets the inner `Option` to `None` (other calls on this handle
- *    then return `TST_E_CLOSED`; a second `stop` returns `TST_E_SUCCESS`).
+ *    then return `TST_E_CLOSED`; a second `stop` returns `TST_E_SUCCESS`,
+ *    and `tst_rtsp_server_cancel_handle` and the three counters
+ *    `tst_rtsp_server_connections_reset_undelivered`,
+ *    `tst_rtsp_server_write_timeouts` and
+ *    `tst_rtsp_server_connections_reset_send_memory` go on working).
+ *
+ * A call made on this handle while the stop runs waits for it to end, but
+ * for the same four. A `tst_rtsp_server_next_publisher` that was already
+ * waiting wakes with `TST_E_CLOSED`.
  *
  * `stop` retires the server; the runtime shuts down (at most 5 s) when
  * the last reference drops, which may be inside `tst_rtsp_server_free` or
@@ -13094,8 +13129,8 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * Safe to call with `NULL` (no-op).
  *
  * Close is cancel-first and abortive: packets still buffered are
- * discarded. Call `tst_tcp_mux_sender_finish` first for a lossless end of
- * stream.
+ * discarded. Call `tst_tcp_mux_sender_finish` first and check its result:
+ * it sends what is still buffered and reports the loss it can see.
  *
  * The connection then closes in order: the close waits for the receiver
  * to take what was sent, up to twice the round trip (250 ms to 5 s),
@@ -14157,8 +14192,8 @@ struct TstUdpDemuxReceiver *tst_udp_demux_receiver_open(const char *url,
  * Safe to call with `NULL` (no-op).
  *
  * Close is cancel-first and abortive: packets still buffered are
- * discarded. Call `tst_udp_mux_sender_finish` first for a lossless end of
- * stream.
+ * discarded. Call `tst_udp_mux_sender_finish` first and check its result:
+ * it sends what is still buffered and reports the loss it can see.
  *
  * # Safety
  *

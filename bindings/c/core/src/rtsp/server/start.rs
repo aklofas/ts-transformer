@@ -63,13 +63,16 @@ use crate::rtsp::server::types::TstRtspServer;
 /// message. A setting of the builder that the build refuses (a bind URL
 /// that carries a user name or a password, a path other than `/` or a
 /// query; an `_auth_basic` user name that contains `:`; an empty `_auth_*`
-/// user name) reads `TST_E_INVALID_CONFIG` with a message that contains
+/// user name; a fan-out capacity, an undelivered or write timeout, a
+/// publisher receive buffer or a reader send buffer outside its range)
+/// reads `TST_E_INVALID_CONFIG` with a message that contains
 /// "invalid server config".
 ///
 /// Returns a non-NULL `tst_rtsp_server_t*` on success, NULL on failure.
 /// The returned pointer must eventually be freed:
-/// - Call `tst_rtsp_server_stop` for graceful shutdown (sends RFC 7826
-///   Notice 5402 "Server-Initiated TEARDOWN" to each active session), then
+/// - Call `tst_rtsp_server_stop` for graceful shutdown (sends the
+///   `Notice: 5402` `ANNOUNCE`, "Server-Initiated TEARDOWN", a convention of
+///   deployed servers, in no RFC, to each active session), then
 ///   `tst_rtsp_server_free` to release the handle.
 /// - Or simply `tst_rtsp_server_free` for a hard-cancel Drop path.
 ///

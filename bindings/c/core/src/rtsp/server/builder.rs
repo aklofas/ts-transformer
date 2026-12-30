@@ -81,8 +81,10 @@ use crate::panic::ffi_catch;
 /// `TST_E_INVALID_CONFIG`). Configure the server's credential with
 /// `_auth_basic` or `_auth_digest_*`.
 /// The URL says only where to listen: one that carries a path other than
-/// `/`, or a query (an empty `?` included), is taken by this call and
-/// refused by `tst_rtsp_server_builder_start` in the same way. Add mounts
+/// `/`, or a query of a client's own keys (`?transport=tcp`; an empty `?`
+/// included), is taken by this call and
+/// refused by `tst_rtsp_server_builder_start` in the same way. A query with
+/// any other key (`?foo=1`) is refused by this call. Add mounts
 /// with the `tst_rtsp_server_add_*_mount` calls; whether media may go over
 /// UDP is `tst_rtsp_server_builder_allow_udp_media`, not `?transport=`.
 ///
@@ -94,7 +96,8 @@ use crate::panic::ffi_catch;
 ///
 /// Returns a non-NULL builder pointer on success, or NULL with the
 /// thread-local last-error populated on failure (bad URL, non-IP-literal
-/// host, or a panic caught inside the call; an allocation failure aborts
+/// host, a query key that is not a client's, or a panic caught inside the
+/// call; an allocation failure aborts
 /// the process).  The caller must eventually pass the
 /// pointer to `tst_rtsp_server_builder_start` (which consumes it) or
 /// `tst_rtsp_server_builder_free` (which discards it).
@@ -847,8 +850,9 @@ pub unsafe extern "C" fn tst_rtsp_server_builder_graceful_shutdown_drain_ms(
 /// `cert` must point to `cert_len` bytes of PEM-encoded certificate data
 /// (one or more X.509 certificates in `-----BEGIN CERTIFICATE-----` /
 /// `-----END CERTIFICATE-----` blocks, leaf first).  `key` must point to
-/// `key_len` bytes of a PEM-encoded PKCS#8 or SEC1 private key in
-/// `-----BEGIN PRIVATE KEY-----` / `-----END PRIVATE KEY-----` form.
+/// `key_len` bytes of a PEM-encoded, unencrypted private key: PKCS#8
+/// (`-----BEGIN PRIVATE KEY-----`), PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`)
+/// or SEC1 (`-----BEGIN EC PRIVATE KEY-----`). The first one found is used.
 ///
 /// Both buffers are copied immediately; the caller's pointers need not
 /// outlive this call.

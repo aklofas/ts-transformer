@@ -259,7 +259,8 @@ for a push either, but it refuses a finished shell (Python
 Every other getter waits for the parked call (a shell's `stats()` and
 `socket_stats()`, `last_seen()` / `lastSeen()`); each language guide lists
 both kinds ([Python](/docs/languages/python.md#what-answers-while-another-thread-is-parked),
-[JVM](/docs/languages/jvm.md#what-answers-while-another-thread-is-parked)).
+[JVM](/docs/languages/jvm.md#what-answers-while-another-thread-is-parked);
+C under **Threading** in [its guide](/docs/languages/c.md)).
 
 **What each close, stop and drop waits for.**
 
