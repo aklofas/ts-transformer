@@ -23,6 +23,7 @@ use crate::fixtures::raw_rtsp::{
     Wire, WireReader, in_session, make_muxer_cfg, request, session_id, setup_reader,
 };
 use crate::fixtures::{push_until_fanout_parks, tcp_reader};
+use tst_test_helpers::capability::skip_unless_required;
 
 /// Read from `stream` until `terminator` appears anywhere in the
 /// accumulated buffer, EOF, or `deadline` passes. Returns the
@@ -156,6 +157,45 @@ fn stop_sends_notice_5402_announce_to_active_session() {
 
     // Drop the server reference so its Drop hard-cancels the runtime.
     drop(server);
+}
+
+/// A server bound on an IPv6 literal names its host in brackets in the
+/// Notice's request URI (RFC 3986 section 3.2.2), before the port it
+/// listens on: without them the URI's host and port cannot be told apart.
+#[test]
+fn stop_on_an_ipv6_bind_names_the_host_in_brackets_in_its_notice() {
+    let started = RtspServer::bind("rtsp://[::1]:0").and_then(|server| {
+        server.add_mount("/live", make_muxer_cfg()).unwrap();
+        server.start().map(|_| server)
+    });
+    let server = match started {
+        Ok(s) => s,
+        Err(e) => return skip_unless_required("IPV6", format!("no IPv6 loopback bind: {e}")),
+    };
+    let port = server.local_addr().unwrap().port();
+    let mut tcp = match TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port)) {
+        Ok(tcp) => tcp,
+        Err(e) => return skip_unless_required("IPV6", format!("no IPv6 loopback: {e}")),
+    };
+    tcp.set_read_timeout(Some(scaled(Duration::from_secs(2))))
+        .unwrap();
+    let setup = request(
+        &mut tcp,
+        &format!(
+            "SETUP rtsp://[::1]:{port}/live RTSP/1.0\r\nCSeq: 1\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+        ),
+    );
+    assert!(setup.contains("200 OK"), "SETUP failed: {setup}");
+
+    let stop_thread = std::thread::spawn(move || server.stop().unwrap());
+    let deadline = Instant::now() + scaled(Duration::from_secs(3));
+    let buf = read_until(&mut tcp, b"\r\n\r\n", deadline);
+    let text = String::from_utf8_lossy(&buf);
+    stop_thread.join().unwrap();
+    assert!(
+        text.starts_with(&format!("ANNOUNCE rtsp://[::1]:{port}/live RTSP/1.0\r\n")),
+        "the Notice's request line: {text:?}"
+    );
 }
 
 /// After `server.stop()` returns, the per-session TCP write half is
