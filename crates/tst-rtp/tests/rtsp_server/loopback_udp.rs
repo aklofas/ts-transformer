@@ -184,3 +184,85 @@ fn the_server_counts_the_rtp_it_sent_over_udp() {
     assert_eq!(received, pushed.bytes_pushed + 12 * pushed.packets_pushed);
     server.stop().ok();
 }
+
+/// Our client plays `/live` over UDP on a server bound on `bind`, dialled
+/// at `dial`: its receive statistics, and the length of the first payload
+/// handed out within the deadline, if any.
+#[cfg(target_os = "linux")]
+fn first_udp_payload(bind: &str, dial: &str) -> (tst_rtp::RtpStats, Option<usize>) {
+    use tst_core::transport::RecvTransport;
+
+    let server = RtspServer::bind(&format!("rtsp://{bind}:0")).unwrap();
+    let mount = server.add_mount("/live", make_muxer_cfg()).unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let pusher = {
+        let (mount, stop) = (mount.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let nal = [0x00, 0x00, 0x00, 0x01, 0x65, 0xBB];
+            let mut pts = 0i64;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                pts += 3_000;
+                let _ = mount.push_video(&nal, Pts90khz::new(pts), true);
+                // A live source's pace.
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    };
+
+    let url = format!("rtsp://{dial}:{port}/live?recv_timeout=200");
+    let mut client = RtspClient::connect(&url).unwrap();
+    let sdp = client.describe().unwrap();
+    let session = client.setup_mp2t_auto(&sdp).unwrap();
+    assert_eq!(session.transport_kind(), tst_rtp::RtspTransportKind::Udp);
+    let mut transport = session.into_recv_transport();
+    client.play().unwrap();
+    let mut buf = vec![0u8; transport.max_payload()];
+    let give_up = std::time::Instant::now() + scaled(Duration::from_secs(10));
+    let handed_out = loop {
+        if let Ok(n) = transport.recv_bytes(&mut buf) {
+            assert_eq!(n % 188, 0);
+            assert_eq!(buf[0], 0x47);
+            break Some(n);
+        }
+        if std::time::Instant::now() >= give_up {
+            break None;
+        }
+    };
+    let stats = transport.rtp_stats();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    pusher.join().unwrap();
+    drop(client);
+    server.stop().ok();
+    (stats, handed_out)
+}
+
+/// A UDP reader's media leaves from the address the reader connected to,
+/// also on a server bound to the wildcard address. The client dials
+/// `127.0.0.2` and is seen as `127.0.0.1`; media sent to it from a
+/// wildcard socket would leave from `127.0.0.1`, an address the client
+/// never dialled, and the client takes media only from its server's
+/// address. Linux only: there the whole `127.0.0.0/8` answers.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_udp_readers_media_leaves_from_the_address_it_connected_to() {
+    let (stats, handed_out) = first_udp_payload("0.0.0.0", "127.0.0.2");
+    assert_eq!(
+        stats.source_rejected, 0,
+        "media came from an address the client did not dial: {stats:?}"
+    );
+    assert!(handed_out.is_some(), "nothing handed out: {stats:?}");
+}
+
+/// An IPv4 UDP reader of a server bound to the IPv6 wildcard address gets
+/// its media: its connection's local address is an IPv4-mapped one, and
+/// the pair bound on it sends to the reader's mapped address. Linux only:
+/// there such a listener takes IPv4 connections by default.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_ipv4_udp_reader_of_a_dual_stack_server_gets_its_media() {
+    let (stats, handed_out) = first_udp_payload("[::]", "127.0.0.1");
+    assert_eq!(stats.source_rejected, 0, "{stats:?}");
+    assert!(handed_out.is_some(), "nothing handed out: {stats:?}");
+}

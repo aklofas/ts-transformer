@@ -693,12 +693,25 @@ pub(crate) fn handle_setup(
                 let Some(client_port) = parsed.client_port else {
                     unreachable!("an absent client_port is refused above")
                 };
-                // Unicast UDP: bind a server-side RTP+RTCP port pair.
-                let local_ip = match *state.local_addr.lock().unwrap() {
-                    Some(addr) => addr.ip(),
-                    None => return error_response(req, 500, "Internal Server Error"),
+                // Unicast UDP: bind a server-side RTP+RTCP port pair, on the
+                // address this reader connected to. On a listener bound to
+                // the wildcard address the system would otherwise pick the
+                // media's source address by its route to the reader, and a
+                // client that takes media only from the address it dialled
+                // would drop it all. Where that address cannot be bound by
+                // its IP alone (a scoped IPv6 address), the pair is bound on
+                // the listener's address.
+                let on_connection = session
+                    .local_addr
+                    .and_then(|local| bind_server_udp_pair(local.ip()).ok());
+                let pair = match on_connection {
+                    Some(pair) => Ok(pair),
+                    None => match *state.local_addr.lock().unwrap() {
+                        Some(addr) => bind_server_udp_pair(addr.ip()),
+                        None => return error_response(req, 500, "Internal Server Error"),
+                    },
                 };
-                let (rtp_sock, rtcp_sock, server_rtp_port) = match bind_server_udp_pair(local_ip) {
+                let (rtp_sock, rtcp_sock, server_rtp_port) = match pair {
                     Ok(t) => t,
                     Err(_) => return error_response(req, 500, "Internal Server Error"),
                 };
@@ -2049,6 +2062,61 @@ mod tests {
             })
         ));
         assert_eq!(session.mount_path(), Some("/live"));
+    }
+
+    /// The local addresses of the UDP pair a reader's SETUP bound.
+    fn udp_pair_addrs(session: &ServerSessionState) -> (SocketAddr, SocketAddr) {
+        match &session.role {
+            Role::Reader(ReaderSession {
+                transport: ReaderTransport::Udp { sockets, .. },
+                ..
+            }) => (
+                sockets.0.local_addr().unwrap(),
+                sockets.1.local_addr().unwrap(),
+            ),
+            _ => panic!("not a UDP reader"),
+        }
+    }
+
+    /// A UDP SETUP of `/live` on a connection whose local address is
+    /// `connection`, on a server whose listener is bound on `listener`.
+    fn udp_setup_on(listener: &str, connection: &str) -> ServerSessionState {
+        let state = make_state_with_mount();
+        *state.local_addr.lock().unwrap() = Some(listener.parse().unwrap());
+        let mut req = make_req(RtspMethod::Setup, "rtsp://127.0.0.1:8554/live");
+        req.headers.insert(
+            "transport".into(),
+            "RTP/AVP;unicast;client_port=5004-5005".into(),
+        );
+        let mut session = ServerSessionState::new();
+        session.local_addr = Some(connection.parse().unwrap());
+        let resp = handle_setup(&req, &state, &mut session);
+        assert_eq!(resp.status, 200, "got: {} {}", resp.status, resp.reason);
+        session
+    }
+
+    /// A UDP reader's pair is bound on the address its connection has, not
+    /// on the listener's: on a wildcard listener the reader's media then
+    /// leaves from the address the reader dialled.
+    #[tokio::test]
+    async fn a_udp_readers_pair_is_bound_on_its_connections_address() {
+        let session = udp_setup_on("0.0.0.0:8554", "127.0.0.1:8554");
+        let (rtp, rtcp) = udp_pair_addrs(&session);
+        assert_eq!(rtp.ip(), std::net::IpAddr::from([127, 0, 0, 1]), "RTP");
+        assert_eq!(rtcp.ip(), rtp.ip(), "RTCP");
+        assert_eq!(rtp.port() % 2, 0, "the RTP port is even");
+        assert_eq!(rtcp.port(), rtp.port() + 1);
+    }
+
+    /// Where the connection's address cannot be bound, the pair is bound on
+    /// the listener's, as it was before. `192.0.2.1` (TEST-NET-1) is no
+    /// address of this host.
+    #[tokio::test]
+    async fn a_udp_readers_pair_falls_back_to_the_listeners_address() {
+        let session = udp_setup_on("127.0.0.1:8554", "192.0.2.1:8554");
+        let (rtp, rtcp) = udp_pair_addrs(&session);
+        assert_eq!(rtp.ip(), std::net::IpAddr::from([127, 0, 0, 1]), "RTP");
+        assert_eq!(rtcp.ip(), rtp.ip(), "RTCP");
     }
 
     /// An `rtsps://` server by default, and a plain one told so, answer a
