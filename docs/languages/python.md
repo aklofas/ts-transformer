@@ -2206,7 +2206,9 @@ shell owns the connection from then on: closing or dropping the converted
 reaches it (cancel through the shell's own `cancel_handle()`). A conversion
 never waits for a `send()` or `recv()` running on another thread: it
 raises `RuntimeError` and consumes nothing, and a transport already closed
-or cancelled raises `TcpError(CLOSED)`.
+or cancelled raises `TcpError(CLOSED)`. So does a conversion that a
+`close()` or a cancel on another thread overtakes, and the connection then
+ends as `close()` ends it.
 `peer_addr()` returns `(host, port)` and raises `TcpError(CLOSED)` once the
 transport is closed or converted.
 
