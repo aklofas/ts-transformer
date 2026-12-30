@@ -495,7 +495,9 @@ class HlsPublisherBuilder:
         """Build the publisher (binds the HTTP server immediately, unless ``no_server()`` was called).
 
         Raises ``HlsError`` (``BIND_FAILED`` / ``INVALID_CONFIG`` /
-        ``TLS_DISABLED``) per the failure.
+        ``TLS_DISABLED``) per the failure. The builder keeps its settings,
+        also after a refused build: another ``build()`` builds another
+        publisher with them.
         """
         ...
 

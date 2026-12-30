@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 
 import pytest
@@ -269,6 +270,80 @@ def test_hls_builder_from_url_bad_scheme_raises_hls_error_url() -> None:
     with pytest.raises(HlsError) as ei:
         HlsPublisher.builder().from_url("rtsp://example.com:8000")
     assert ei.value.kind == HlsErrorKind.URL
+
+
+def test_an_untouched_builder_builds_with_the_defaults(
+    tmp_path: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A builder no setter was called on builds the default publisher: it
+    serves on 127.0.0.1:8080, or reports that the port is taken."""
+    # The default output directory is under the system's temporary directory.
+    for var in ("TMPDIR", "TMP", "TEMP"):
+        monkeypatch.setenv(var, str(tmp_path))
+    try:
+        pub = HlsPublisher.builder().build()
+    except HlsError as e:
+        assert e.kind == HlsErrorKind.BIND_FAILED, e
+        return
+    try:
+        assert pub.local_addr() == ("127.0.0.1", 8080)
+    finally:
+        pub.close()
+
+
+def test_a_builder_builds_a_second_publisher_with_the_same_settings(tmp_path: object) -> None:
+    builder = (
+        HlsPublisher.builder()
+        .no_server()
+        .output_dir(str(tmp_path))
+        .mode(HlsMode.EVENT)
+        .http_limits(max_connections=7)
+    )
+    builder.build().finish()
+    assert builder.http_limits_in_effect().max_connections == 7
+
+    second = builder.build()
+    assert second.local_addr() is None, "no_server() was kept"
+    second.push_ts(TS_TWO_PACKETS)
+    second.cut_segment()
+    second.finish()
+    with open(os.path.join(str(tmp_path), "playlist.m3u8")) as f:
+        assert "#EXT-X-ENDLIST" in f.read(), "the output directory and the mode were kept"
+
+
+def test_a_setter_after_a_refused_build_keeps_the_earlier_settings(
+    tmp_path: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retry of a refused build serves with the credentials and the
+    output directory set before it."""
+    out = os.path.join(str(tmp_path), "out")
+    os.makedirs(out)
+    # Where a builder that lost its settings would write.
+    for var in ("TMPDIR", "TMP", "TEMP"):
+        monkeypatch.setenv(var, str(tmp_path))
+    builder = (
+        HlsPublisher.builder()
+        .bind("127.0.0.1:0")
+        .output_dir(out)
+        .basic_auth("alice", "s3cret")
+        .segment_duration_ms(100)
+    )
+    with pytest.raises(HlsError) as ei:
+        builder.build()
+    assert ei.value.kind == HlsErrorKind.INVALID_CONFIG
+
+    pub = builder.segment_duration_ms(1000).build()
+    try:
+        pub.push_ts(TS_TWO_PACKETS)
+        pub.cut_segment()
+        assert glob.glob(os.path.join(out, "*.ts")), "the output directory was lost"
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(  # noqa: S310
+                f"http://127.0.0.1:{pub.local_port()}/playlist.m3u8", timeout=10
+            )
+        assert refused.value.code == 401, "the credentials were lost"
+    finally:
+        pub.close()
 
 
 # --------------------------------------------------------------------------- #
