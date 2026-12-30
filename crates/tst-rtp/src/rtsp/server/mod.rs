@@ -1237,13 +1237,18 @@ impl RtspServer {
 
     /// Register a multicast mount. The provided `group_url` is an
     /// `rtp://<mcast-ip>:<port>?ttl=N&iface=<interface>` URL pointing at the
-    /// multicast group + port to publish on; `iface` names the sending
-    /// interface by its IPv4 address for an IPv4 group and by its name for
-    /// an IPv6 group (Unix only). A single per-mount
+    /// multicast group + port to publish on. A single per-mount
     /// background task drains the broadcast and sends to the group;
     /// per-client SETUP responses point clients at the group. The task
     /// holds its place in the mount's queue when this call returns: what is
     /// pushed while its socket is still being built is sent once it is.
+    ///
+    /// `iface` is, for an IPv4 group, the IPv4 address of a local interface
+    /// (`iface=192.168.1.50`; a name such as `eth0` is refused), and for an
+    /// IPv6 group an interface name (Unix only). It is applied when the
+    /// group's socket is built, which this call does not wait for: with an
+    /// interface the system cannot use, the call still returns `Ok`, one
+    /// `error`-level log line names the reason, and the mount sends nothing.
     ///
     /// # Errors
     /// - [`RtspServerError::InvalidMountPath`] — same rules as

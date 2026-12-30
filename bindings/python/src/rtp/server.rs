@@ -799,8 +799,11 @@ impl PyRtspServer {
     /// Register a multicast mount. `group` is a literal multicast IP
     /// (`"239.0.0.1"` / `"ff02::1"`); `port` is the destination UDP port.
     /// `ttl` defaults to 1 (link-local); `iface` may be set to a local
-    /// IPv4 literal (`"192.168.1.50"`) or IPv6 interface name to pin
-    /// outgoing traffic to a specific NIC.
+    /// IPv4 literal (`"192.168.1.50"`, for an IPv4 group) or an interface
+    /// name (for an IPv6 group; not on Windows) to pin outgoing traffic to a
+    /// specific NIC. It is applied after this call has returned: with one
+    /// the system cannot use, the call still returns a handle, one
+    /// error-level log line names the reason, and the mount sends nothing.
     ///
     /// A multicast mount sends to its group without any session, so a
     /// server that does not allow UDP media (an `rtsps://` server unless

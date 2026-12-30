@@ -1082,7 +1082,7 @@ pub const URL_KEYS_RTSP: &[QueryKey<RtspUrl, RtpUrlError>] = &[
 /// Parsed multicast group URL used by
 /// `crate::rtsp::server::RtspServer::add_multicast_mount`.
 ///
-/// Form: `rtp://<mcast-ip>:<port>?ttl=N&iface=ethN`.
+/// Form: `rtp://<mcast-ip>:<port>?ttl=N&iface=<interface>`.
 #[cfg(feature = "rtsp-server")]
 #[derive(Debug, Clone)]
 pub(crate) struct MulticastGroup {
@@ -1092,7 +1092,8 @@ pub(crate) struct MulticastGroup {
     /// `?ttl=N` from the URL; defaults to 8 (multicast send default per
     /// the [`RtpUrl`] table).
     pub ttl: u8,
-    /// `?iface=eth0` or IPv4 literal; `None` to let the OS pick.
+    /// `?iface=`: an IPv4 literal for an IPv4 group, an interface name for an
+    /// IPv6 one; `None` to let the OS pick.
     pub iface: Option<String>,
 }
 
