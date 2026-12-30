@@ -9,7 +9,9 @@
 //!
 //! The inner `CHandle::with_inner_{mut,ref}` helpers in `handle.rs`
 //! already wrap data-path closures; `ffi_catch` covers the open path
-//! and config-builder setters where no `CHandle` exists yet.
+//! and config-builder setters where no `CHandle` exists yet, and what a
+//! data-path body does before it enters its handle (argument slices,
+//! stream handles, messages).
 //!
 //! # Default-value conventions
 //!

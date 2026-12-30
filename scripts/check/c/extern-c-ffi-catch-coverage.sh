@@ -134,10 +134,9 @@ for entry in "${ENTRIES[@]}"; do
     # crate::panic::ffi_catch internally — same contract as
     # CHandle::with_inner_mut / with_inner_ref — so callers delegating through
     # them are isolated.
-    # `crate::transport_impls::` calls (WP18 genericization) forward directly
-    # to generic bodies in transport_impls.rs, which route through with_inner_mut
-    # / with_inner_ref internally; the isolation guarantee is preserved
-    # one hop away but is still unconditional.
+    # A `crate::transport_impls::` call forwards to a generic body of
+    # transport_impls.rs, which is held to the entry points' own rule (see
+    # the top of this file).
     # Here-string, NOT `echo "$body" | grep -q`: `grep -q` closes the pipe on
     # first match, `echo` then dies with SIGPIPE, and under `set -o pipefail`
     # that turns a MATCH into a pipeline failure → a bogus MISSING. The race is
