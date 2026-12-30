@@ -19,11 +19,11 @@
 The HLS publisher lives in its own crate, `tst-hls`. It is **segmenter
 first**: it takes pre-muxed MPEG-TS bytes (or elementary streams, through
 the `MuxPublisher` shell), cuts them into `.ts` segments on decodable
-boundaries, and maintains an RFC 8216 media playlist. Segments are written
-to the output directory as they close, and `playlist.m3u8` is rewritten
-there on every cut (atomically, so a reader never sees a torn playlist);
-the built-in HTTP server renders the playlist from memory during the run
-(`no_server()` / `HlsConfig::serve = false` skips the server and writes the files only).
+boundaries, and maintains an RFC 8216 media playlist. The open segment's
+file grows in the output directory until it is cut, and `playlist.m3u8` is
+rewritten there on every cut, in VOD mode only at `finish` (atomically, so a
+reader never sees a torn playlist); the built-in HTTP server renders the
+playlist from memory during the run (`no_server()` / `HlsConfig::serve = false` skips the server and writes the files only).
 Production deployments usually put a reverse proxy or CDN in front of the
 built-in server, or point a static web server at the output directory.
 
@@ -75,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (nal_bytes, klv_bytes, pts): (Vec<u8>, Vec<u8>, i64) = (vec![0, 0, 0, 1, 0x65, 0xA5], vec![], 0);
 
     // A keyframe begins a new segment once the open one has reached
-    // segment_duration, the maximum a segment may reach.
+    // segment_duration, the length a segment aims for.
     shell.push_video(&nal_bytes, Pts90khz::new(pts), /* key_frame */ true)?;
     shell.push_klv(&klv_bytes, Pts90khz::new(pts), 0)?;
 
@@ -180,7 +180,7 @@ back.finish();                                          // or back.finishServing
 
 | Mode | Playlist behavior | ENDLIST written? | Disk eviction? |
 |---|---|---|---|
-| `HlsMode::Live` | Rolling window (`playlist_window` newest segments visible) | On `finish` | Yes — segments rolled out of the window are deleted |
+| `HlsMode::Live` | Rolling window: the `playlist_window` newest segments, more while dropping the oldest would leave less than three target durations | On `finish` | Yes — a segment that has left the playlist stays on disk, and is still served, for its own length plus that of the longest playlist so far (at least `playlist_window` target durations); a later cut deletes it |
 | `HlsMode::Event` | Monotone-growing (no eviction), `#EXT-X-PLAYLIST-TYPE:EVENT` | On `finish` | No |
 | `HlsMode::Vod` | Same as Event, tagged `#EXT-X-PLAYLIST-TYPE:VOD`, but no playlist is served (404) or written until `finish`; use EVENT to watch a recording while it is made | On `finish` | No |
 
@@ -217,10 +217,11 @@ shapes are:
 - **Reverse-proxy the built-in server** — the shape for a live stream. Keep
   it on loopback and put nginx / a media server / a CDN origin in front for
   caching, TLS termination, auth, and access control.
-- **Serve the output directory statically.** `segment_*.ts` files land in
-  `output_dir` as they close and `playlist.m3u8` is rewritten there on every
-  cut, so a static web server or CDN pointed at the directory serves the
-  stream live as well as after it finishes (the finish path writes the
+- **Serve the output directory statically.** `playlist.m3u8` is rewritten in
+  `output_dir` on every cut, so a static web server or CDN pointed at the
+  directory serves the stream live as well as after it finishes; in VOD mode
+  it is written only at `finish`. The newest `segment_*.ts` file is still
+  growing until the playlist names it (the finish path writes the
   terminal playlist with `#EXT-X-ENDLIST` in every mode, so clients stop
   reloading it; a publisher that is dropped, or a process that dies, leaves
   a playlist without it). Serve with `Cache-Control:
@@ -480,12 +481,18 @@ many bytes from the server over the window. A player on a link below it
 (262 kbit/s of payload at the default: a link must carry about 275 kbit/s
 (measured)) is reset; a player that pauses for less than `write_timeout` and
 then reads fast passes, since the judgment is the window's average, and the
-time between two requests counts for nothing. The bytes that fill the
-kernel's buffer at a response's start do not count, and only a response that
-outlasts the kernel's buffer and hyper's by a `write_timeout` is judged: a
-response under about 0.9 MB is never judged, nor the last 0.9 MB of a larger
-one. A low rendition is safe for that reason, not for its bit rate: its
-segments are under 0.9 MB and never judged. Set
+time between two requests counts for nothing. Only a response that outlasts
+the kernel's buffer and hyper's by a `write_timeout` is judged this way: at
+the defaults a response under about 0.9 MB is not, nor the last 0.9 MB of a
+larger one. Once the server has ended the connection (see "A connection the
+server ends") the rule holds for what its kernel still has to deliver, however
+small the response, where the server can count that: at the default
+`send_buffer` that is normally less than the 960 KiB a client must take in 30
+s at the default rate, so the client must take all of it within one
+`write_timeout`. A keep-alive connection is ended too when its client is
+silent for `request_timeout` after a response. So a player that fetches a low
+rendition over a slow link passes for the size of its segments, not for its
+bit rate, and only if it takes the end of each segment in that time. Set
 `min_send_rate` to 0 to turn the rule off; `write_timeout` still resets a
 client that takes nothing at all. A client can stay just above the rate while
 it makes the server's kernel hold several MB, and with 0 one that takes a few
@@ -551,9 +558,11 @@ file, so the process needs about twice `max_connections` plus a few. A
 connection the server has not accepted yet holds none: at the cap those wait
 in the listen queue. A segment is read from disk in chunks of at most 64 KiB
 on the server's one thread, so a slow disk read stalls every connection for
-the length of that read. When `accept` fails (for example the process is out
-of descriptors) the server waits 50 ms, doubling to 1 s, before it tries
-again, and resets the wait on the next success.
+the length of that read. When `accept` fails for the one connection it was
+taking (for example one reset while it waited), the server tries again at
+once. After any other failure (for example the process is out of descriptors)
+it waits 50 ms, doubling to 1 s, before it tries again, and resets the wait on
+the next success. Both count in `accept_errors`.
 
 **Statistics.** `HlsPublisher.server_stats()` and
 `HlsServerHandle.server_stats()` (Python `server_stats()`, JVM
@@ -663,15 +672,17 @@ the full producer + JavaScript client contract for both hls.js paths.
   publisher is built: the smallest target duration is 1 s, and RFC 8216
   §6.2.1 forbids a new playlist version sooner than half the target after the
   last one.
-- **`segment_duration` is the maximum.** `#EXT-X-TARGETDURATION` advertises
+- **`segment_duration` is the target.** `#EXT-X-TARGETDURATION` advertises
   `ceil(segment_duration)`, and RFC 8216 §4.3.3.1 requires every `#EXTINF`,
-  rounded to the nearest integer, to be at most that. When you push through
+  rounded to the nearest integer, to be at most that, so a segment can be up
+  to 0.499 s longer than `segment_duration`. When you push through
   `MuxPublisher`, a segment closes on the first keyframe at or after
-  `segment_duration` of media (PTS) time, so it holds whole GOPs: with a
+  `segment_duration` of media (PTS) time, if one comes within those 0.499 s,
+  and then holds whole GOPs: with a
   2-second GOP and a 4-second target, every segment is 4.000 s. A 1-second
   GOP does not produce 1-second segments, so the playlist is not rewritten
   more often than RFC 8216 §6.2.1 allows (half the target duration).
-- **A GOP longer than `segment_duration` is cut before the rounding
+- **Without a keyframe in time, a segment is cut before the rounding
   boundary.** When the next access unit, expected after the same gap as the
   last one, would carry the open segment to `segment_duration + 0.499 s`,
   the segment is cut before the current access unit, PAT and PMT are
@@ -686,8 +697,13 @@ the full producer + JavaScript client contract for both hls.js paths.
   each one discontinuous.
   The SHOULD of RFC 8216 §3 (a segment starts on a keyframe) is traded for
   the MUST of §4.3.3.1. A player joining on such a segment waits for the
-  next keyframe. **Keep the GOP at or under `segment_duration`** and every
-  segment opens PAT → PMT → IDR, decodable from its first byte.
+  next keyframe. **Choose the GOP so that a multiple of it is at least
+  `segment_duration` and less than `segment_duration + 0.499 s`**: in a
+  stream that starts on a keyframe and keeps a steady cadence, every segment
+  then opens PAT → PMT → IDR, decodable from its first byte. A shorter GOP is
+  not enough: with a 3-second GOP and a 4-second target the keyframe at 3 s
+  comes too early and the one at 6 s too late, so at 25 frames a second the
+  segment is cut at 4.480 s, on an access unit that is no keyframe.
 - **Segment 0 follows the same rule.** On the first video access unit,
   `MuxPublisher` tells the publisher that keyframes drive segmentation, so
   segment 0 is not cut on the wall clock at `segment_duration` while video
