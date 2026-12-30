@@ -453,7 +453,9 @@ pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSes
 /// multicast mount is served the mount's group. A UDP reader's RTP goes to
 /// the IP of its control
 /// connection's peer at the `client_port` it named; no address is learned
-/// from the media path (no NAT traversal). A UDP
+/// from the media path (no NAT traversal). It leaves from the address the
+/// reader connected to, also on a server bound to `0.0.0.0` or `::` (where
+/// that address cannot be bound, a scoped IPv6 one, from the listener's). A UDP
 /// publisher's media is admitted by source IP, the port re-latched from the
 /// packets, so a host that shares the publisher's IP can inject packets:
 /// for a mount whose integrity matters, publish TCP-interleaved over
