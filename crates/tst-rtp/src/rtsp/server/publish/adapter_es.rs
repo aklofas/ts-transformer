@@ -125,7 +125,8 @@ pub(crate) struct EsAdapter {
     /// `aligner.dropped()` already folded into the mount stats.
     aligner_dropped_seen: u64,
     muxer: Muxer,
-    /// An IDR has reached the muxer; AUs before it are dropped.
+    /// An IDR of the video track's current source has reached the muxer;
+    /// AUs before it are dropped.
     seen_keyframe: bool,
     /// Sequence number of the next synthesized application-side packet.
     seq: u16,
@@ -306,8 +307,8 @@ impl EsAdapter {
         self.place_klv(placed);
     }
 
-    /// Mux one AU, or drop it when it precedes the first IDR or the muxer
-    /// refuses it.
+    /// Mux one AU, or drop it when it precedes its source's first IDR or
+    /// the muxer refuses it.
     fn mux_au(&mut self, au: H264Au) {
         if !au.key_frame && !self.seen_keyframe {
             self.mount.tick(|s| s.aus_dropped += 1);
@@ -515,9 +516,13 @@ impl PublishAdapter for EsAdapter {
                 self.ssrc.get_or_insert(ssrc);
                 // A source restart: the depacketizer re-anchors on its own
                 // (keeping PTS monotonic); the aligner must forget the old
-                // source's clock before any of the new one's reports.
+                // source's clock before any of the new one's reports. The
+                // new source's dependent pictures may refer to pictures of
+                // its own that were refused while the old source was live:
+                // none is muxed before its first key frame.
                 if restarted {
                     self.aligner.on_video_source_change();
+                    self.seen_keyframe = false;
                 }
                 self.h264.feed(&parsed.header, payload);
                 self.drain_video();
@@ -1194,7 +1199,87 @@ mod tests {
         }
         let s = mount.stats_snapshot();
         assert_eq!((s.ssrc_changes, s.source_rejected), (1, 0));
-        assert_eq!(s.aus_emitted, 5, "the new source is depacketized");
+        assert_eq!(
+            (s.aus_emitted, s.aus_dropped),
+            (2, 3),
+            "the new source is depacketized, and held back until its key frame"
+        );
+    }
+
+    /// A new video source whose first key frame was refused while the old
+    /// source was still live: its dependent pictures refer to that key
+    /// frame, so they are dropped and counted until its next key frame,
+    /// which is muxed with what follows it.
+    #[test]
+    fn a_new_video_sources_pictures_wait_for_its_key_frame() {
+        let (mut a, mount, clock) = live_video();
+        let other = |seq: u16, i: u32, nal: u8| {
+            with_ssrc(
+                payload::single(seq, 9_000_000 + 3_003 * i, nal, 300, VIDEO_PT),
+                OTHER,
+            )
+        };
+        let counts = |m: &Arc<PublishMountState>| {
+            let s = m.stats_snapshot();
+            (s.aus_emitted, s.aus_dropped)
+        };
+        // The new source begins with its key frame, ten milliseconds
+        // before the old one has been quiet for a second.
+        clock.set(QUIET_MS - 10);
+        a.on_rtp(0, &other(100, 0, 0x65));
+        clock.set(QUIET_MS + 23);
+        for i in 1..=3 {
+            a.on_rtp(0, &other(100 + i as u16, i, 0x41));
+        }
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (1, 1));
+        assert_eq!(
+            counts(&mount),
+            (2, 3),
+            "pictures of the new source were muxed before its key frame"
+        );
+        a.on_rtp(0, &other(104, 4, 0x65));
+        a.on_rtp(0, &other(105, 5, 0x41));
+        assert_eq!(counts(&mount), (4, 3), "from its key frame on");
+    }
+
+    /// A new KLV source whose first unit lost its head while the old
+    /// source was still live: the tail is not whole KLV items and is
+    /// dropped and counted, and the whole unit behind it is muxed.
+    #[test]
+    fn a_new_klv_sources_first_unit_is_dropped_unless_it_is_whole_klv_items() {
+        let mount = PublishMountState::new("/p", 8, Default::default());
+        let mut t = app_transport(&mount);
+        let (mut a, mount, clock) = live_klv_on(mount);
+        let unit = klv_set(3);
+        let (head, tail) = unit.split_at(10);
+        let fragment = |seq: u16, marker: bool, bytes: &[u8]| {
+            with_ssrc(
+                payload::rtp(seq, 3_000_000_000, KLV_PT, marker, bytes),
+                OTHER,
+            )
+        };
+        clock.set(QUIET_MS - 1);
+        a.on_rtp(1, &fragment(500, false, head));
+        clock.set(QUIET_MS);
+        a.on_rtp(1, &fragment(501, true, tail));
+        let s = mount.stats_snapshot();
+        assert_eq!((s.ssrc_changes, s.source_rejected), (1, 1));
+        a.on_rtp(
+            1,
+            &with_ssrc(klv_packet(502, 3_000_000_900, &klv_set(4)), OTHER),
+        );
+        a.flush();
+        // Dropped: the old source's two held units, and the tail.
+        let s = mount.stats_snapshot();
+        assert_eq!(
+            (s.klv_units_emitted, s.klv_units_dropped),
+            (1, 3),
+            "the tail was muxed as a unit"
+        );
+        let d = demux_app(&mut t);
+        let units: Vec<&[u8]> = d.klv.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+        assert_eq!(units, [klv_set(4).as_slice()]);
     }
 
     #[test]

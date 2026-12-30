@@ -52,10 +52,11 @@
 //!      only, not its intact neighbour.
 //! 5. **SSRC change**: a source restart. The open unit is dropped (ticking
 //!    `units_dropped` under the same single-tick-per-episode discipline as
-//!    rule 4) and sequence-number tracking resets; unlike rule 4, the
-//!    packet that revealed the SSRC change is a genuinely fresh,
-//!    trustworthy start (a new SSRC is an unambiguous RTP source boundary),
-//!    so it opens a clean, unpoisoned unit.
+//!    rule 4) and sequence-number tracking resets. The packet that revealed
+//!    the change opens an unpoisoned unit, which is **tentative** as at a
+//!    gap on a unit boundary (rule 4): a caller that takes one source at a
+//!    time refuses the new source's packets while the old one is live, so
+//!    the first packet it hands on can be the middle of a unit.
 //! 6. **Oversize unit** (open unit length would exceed [`MAX_KLV_UNIT_BYTES`]):
 //!    release the accumulated bytes immediately and mark the unit
 //!    **poisoned in place** (ticking `units_dropped_oversize` and
@@ -99,7 +100,8 @@ pub(crate) struct KlvDepayStats {
     /// Number of complete, unpoisoned KLVunits emitted.
     pub(crate) units_emitted: u64,
     /// Number of KLVunits discarded (sequence gap, a unit bordering a gap
-    /// that fails the structural check, SSRC change, or oversize).
+    /// or the first of a new SSRC that fails the structural check, SSRC
+    /// change, or oversize).
     /// Oversize drops are also counted in `units_dropped_oversize`.
     pub(crate) units_dropped: u64,
     /// Number of KLVunits dropped specifically for exceeding
@@ -134,7 +136,8 @@ pub struct KlvDepacketizer {
     /// detection keeps working normally — only the bytes are abandoned.
     unit_poisoned: bool,
     /// True if the open unit borders a sequence gap at a unit boundary
-    /// (rule 4) and must pass the structural check when it closes.
+    /// (rule 4) or is the first of a new SSRC (rule 5) and must pass the
+    /// structural check when it closes.
     unit_tentative: bool,
     /// Last RTP sequence number seen (rule 4 gap/duplicate detection).
     last_seq: Option<u16>,
@@ -146,8 +149,8 @@ pub struct KlvDepacketizer {
     /// non-empty payload always ends up opening or continuing a unit by
     /// the end of `feed`.
     gap_pending: bool,
-    /// Like `gap_pending`, for a gap at a unit boundary: the next unit
-    /// opened is tentative (rule 4).
+    /// Like `gap_pending`, for a gap at a unit boundary (rule 4) and for
+    /// an SSRC change (rule 5): the next unit opened is tentative.
     tentative_pending: bool,
     /// Fully reassembled units waiting to be consumed.
     ready: VecDeque<KlvUnit>,
@@ -194,7 +197,9 @@ impl KlvDepacketizer {
                 }
                 self.last_seq = None;
                 self.gap_pending = false;
-                self.tentative_pending = false;
+                // The caller may have refused this source's packets until
+                // now: this one can be the middle of a unit.
+                self.tentative_pending = true;
                 self.ssrc = Some(header.ssrc);
             }
             Some(_) => {}
@@ -581,9 +586,39 @@ mod tests {
         d.feed(&h(1, 1000, false), b"ab");
         let mut other = h(900, 5, true);
         other.ssrc = 0x9999;
-        d.feed(&other, b"zz");
-        assert_eq!(d.next_unit().unwrap().bytes, b"zz");
+        d.feed(&other, &item(9));
+        assert_eq!(d.next_unit().unwrap().bytes, item(9));
         assert_eq!(d.stats().units_dropped, 1);
+    }
+
+    /// The first unit of a new SSRC must be whole KLV items: its first
+    /// packet may be the middle of a unit whose head was sent while the
+    /// caller still took the old source.
+    #[test]
+    fn the_first_unit_of_a_new_ssrc_is_dropped_unless_it_is_whole_klv_items() {
+        let whole = item(3);
+        let (_, tail) = whole.split_at(10);
+        let from = |seq: u16, ts: u32| {
+            let mut other = h(seq, ts, true);
+            other.ssrc = 0x9999;
+            other
+        };
+        let mut d = KlvDepacketizer::new();
+        d.feed(&h(1, 1000, true), &item(1));
+        d.feed(&from(901, 5), tail);
+        d.feed(&from(902, 6), &item(4));
+        let got: Vec<u32> = std::iter::from_fn(|| d.next_unit())
+            .map(|u| u.rtp_timestamp)
+            .collect();
+        assert_eq!(got, [1000, 6]);
+        assert_eq!(d.stats().units_dropped, 1);
+
+        // A first unit that is whole is taken.
+        let mut d = KlvDepacketizer::new();
+        d.feed(&h(1, 1000, true), &item(1));
+        d.feed(&from(901, 5), &item(3));
+        assert_eq!(std::iter::from_fn(|| d.next_unit()).count(), 2);
+        assert_eq!(d.stats().units_dropped, 0);
     }
 
     #[test]
