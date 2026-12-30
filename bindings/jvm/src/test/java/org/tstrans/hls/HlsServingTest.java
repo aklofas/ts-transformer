@@ -153,6 +153,22 @@ class HlsServingTest {
     }
 
     @Test
+    void aLaterBasicAuthPairReplacesTheEarlierPair(@TempDir Path dir) throws Exception {
+        HlsPublisher pub = HlsPublisher.builder().bind("127.0.0.1:0").outputDir(dir.toString())
+            .mode(HlsMode.VOD).basicAuth("viewer", "s3cret").basicAuth("other", "n3wer").build();
+        pub.pushTs(onePacket());
+        pub.cutSegment();
+        try (HlsServerHandle h = pub.finishServing()) {
+            HttpClient c = HttpClient.newHttpClient();
+            String url = "http://127.0.0.1:" + h.localPort() + "/playlist.m3u8";
+            String earlier = "Basic " + Base64.getEncoder().encodeToString("viewer:s3cret".getBytes());
+            assertEquals(401, get(c, url, earlier).statusCode(), "the earlier pair");
+            String later = "Basic " + Base64.getEncoder().encodeToString("other:n3wer".getBytes());
+            assertEquals(200, get(c, url, later).statusCode(), "the later pair");
+        }
+    }
+
+    @Test
     void aRefusedTlsPairLeavesTheEarlierPair(@TempDir Path dir) throws Exception {
         String cert = fixture("cert.pem");
         String key = fixture("key.pem");
