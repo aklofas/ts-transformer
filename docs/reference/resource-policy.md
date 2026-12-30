@@ -553,7 +553,11 @@ segment is streamed from its file in chunks of at most 64 KiB, so the
 server holds no segment in memory. What it holds for a client is one
 request head and, for a client that reads nothing, about 410 KB in the
 process at the default `send_buffer` (hyper's write queue full), about
-160 KB with the kernel's own sizing, beside what the kernel holds. The guide
+160 KB with the kernel's own sizing, beside what the kernel holds. A request
+for the playlist holds a copy of the whole playlist until it is sent: a few
+hundred bytes in LIVE mode at the default window, but about 32 bytes for each
+segment of the stream in EVENT mode and in a finished VOD playlist, so about
+0.7 MB a request after a day of 4 s segments (by calculation). The guide
 ([HLS publisher](/docs/guides/hls.md)) describes each bound's behaviour.
 
 | Bound | Default | Where |
