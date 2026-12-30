@@ -893,13 +893,13 @@ method in a program that streams.
 
 A blocking call holds its object for as long as it is parked, so what a
 second thread (a watchdog, a UI, a shutdown path) may ask of that object
-falls into two groups.
+falls into two groups, and `close()`, which ends the call, stands apart.
 
 **Answers at once, whatever the other thread is doing:**
 
 | Accessor | While a call is parked | Once closed |
 |---|---|---|
-| `close()`, `cancel_handle()`, `CancelHandle.cancel()` / `is_cancelled()` | cancel first, then free | quiet |
+| `cancel_handle()`, `CancelHandle.cancel()` / `is_cancelled()` | `cancel()` ends the parked call | quiet |
 | `is_alive()` | `True` — a parked call means the object is open | `False` |
 | `repr()` | the open form | the `closed` form |
 | `local_addr()` / `local_port()` / `local_addr_port()`, `tcp.Transport.peer_addr()` | the value captured when the object was built | raises `CLOSED` |
@@ -910,6 +910,14 @@ falls into two groups.
 | `video_handle()` … `data_handle()` on the three `MuxSender` classes | the handles of the current program config: as built, or as the last `reconfigure` left it | `None` |
 | `reconnect_attempts()`, `reconnect_stats()` on the managed shells | live counters kept outside the object | `reconnect_attempts()` keeps its last value; `reconnect_stats()` raises `CLOSED` |
 | `end_reason()` / `end_detail()` | the recorded reason, or `None`; `H264Receiver` answers `None` while a `recv_au()` is in flight | the reason recorded at close |
+
+**`close()` ends the parked call first**, then takes the object and closes
+it, with the GIL released throughout. A call parked in a `tcp`, `udp`,
+`rist` or `rtp` transport ends within about 100 ms; one parked in libsrt
+is woken as the socket closes. The close itself can then take longer: a
+`tcp://` sender's waits for its receiver, up to 5 s (see
+[A cancelled TCP sender resets](/docs/reference/srt-cancel-handle.md#a-cancelled-tcp-sender-resets)).
+Once closed, `close()` is quiet.
 
 **Waits for the parked call to return** (with the GIL released, so other
 threads keep running): `stats()`, `socket_stats()`, `srt_stats()`,
