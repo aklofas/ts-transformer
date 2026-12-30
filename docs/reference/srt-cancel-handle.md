@@ -344,7 +344,11 @@ C under **Threading** in [its guide](/docs/languages/c.md)).
   `ManagedTransport::new_with_factory_cancel`). `close()` then joins the
   worker, which waits for a `factory()` call in flight (another factory's
   dial ends when it returns), and closes the live inner transport. Its
-  `Drop` waits for nothing: it runs the wake-up and does not join.
+  `Drop` runs the wake-up and does not join. The wake-up fires the live
+  inner transport's handle on the calling thread, and over SRT that closes
+  the socket: with unacknowledged data it can take up to the linger, in a
+  `Drop` and, on top of the 5 s, in a `close()` whose worker was still
+  running.
   It closes the inner whatever its latch says;
   `ManagedTransport::abandon()` does the same and abandons the inner (a
   shell over it calls that after the caller's cancel).

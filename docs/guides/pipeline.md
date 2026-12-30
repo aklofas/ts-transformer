@@ -253,7 +253,8 @@ a text that says so; after a `finish` that succeeded a later one returns
 `close` and drop end the same way and report nothing: bundles the
 transport did not take, or bytes they could not send as TS, leave one
 `tracing` warning with their count; a `ManagedTransport` logs the
-messages left in its gap buffer in a warning of its own. After a cancel,
+messages left in its gap buffer in a warning of its own, but not after a
+cancel, so not in a binding's `close()` either. After a cancel,
 and in a drop while a panic unwinds, an end does not wait: it makes one
 attempt. A binding's `close()` cancels first and sends nothing buffered;
 end a binding's sender with `finish()`, in C a mux sender with
@@ -681,7 +682,9 @@ starts a new reconnect cycle.
 `finish()`, and in Rust `close()` and a drop of the shell, wait for the
 gap buffer: 5 s for the whole end, over every connection
 (`ManagedTransport::with_end_timeout`; a managed sender opened from an
-`srt://` URL takes a longer `linger`). While the peer
+`srt://` URL takes a longer `linger`). One thing comes on top: an SRT
+connection that is still taking the gap buffer when the wait ends is closed
+with its own linger, up to 5 s more by default. While the peer
 is away the worker goes on dialling; with a connection in place, 1 s in
 which no message is delivered ends the wait. A bundle that finds the
 buffer full waits for room, and an end evicts nothing, under either
@@ -698,8 +701,12 @@ lost while the sender was idle, with nothing left to send, is not
 dialled again: over `srt://` `finish()` answers `Broken` at once,
 because what the lost connection delivered is not known. Messages that
 `DropOldest` evicted before the end are in the statistics, not in this
-report. After a cancel, so also in a binding's `close()`, nothing is
-waited for. Dropping a bare `ManagedTransport` never waits.
+report. `Ok` speaks for the messages still queued and for the connection in
+place at the end: what an earlier connection had accepted and not delivered
+when it broke is lost, and nothing counts it. After a cancel, so also in a
+binding's `close()`, the gap buffer is not waited for. Dropping a bare
+`ManagedTransport` does not wait for it either, but over SRT the drop closes
+the socket, which can take up to its linger while data is unacknowledged.
 
 ## Choosing a backoff and gap-buffer size
 

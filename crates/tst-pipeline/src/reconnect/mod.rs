@@ -480,8 +480,15 @@ impl ManagedStatsHandle {
 /// (which must not wait), at most — a drain send parked in the inner
 /// transport is interrupted by the fired handle, and backoff waits are
 /// interruptible in both modes.
-/// `Drop` never blocks: it fires the same signal and detaches, leaving
+/// `Drop` does not join: it fires the same signal and detaches, leaving
 /// the worker to observe it and exit on its own.
+///
+/// Firing the live inner's handle takes as long as that handle does. An SRT
+/// one closes the socket on the calling thread, and with unacknowledged data
+/// and a linger that close waits for the data for up to the linger. So over
+/// SRT a `Drop`, and an end whose wait ran out with the worker still
+/// running, can take up to the linger (5 s in the sender preset of an
+/// `srt://` URL) on top.
 ///
 /// An inner transport that reports `TransportError::ExplicitClose` runs the
 /// same transition. An inner says that only when it was cancelled, and if
@@ -729,7 +736,9 @@ impl<T: Transport + 'static> ManagedTransport<T> {
     /// every connection: `finish()`, and `close()` and a drop of the shell
     /// (see "Closing" in the type's docs). 5 s by default; less than 1 s
     /// counts as 1 s, and there is no upper limit. The connection in place
-    /// ends within what is left of it, and within its own bound.
+    /// ends within what is left of it, and within its own bound. Not covered:
+    /// the linger of an SRT connection that is still taking the gap buffer
+    /// when the time is up (see "Closing").
     #[must_use]
     pub fn with_end_timeout(mut self, timeout: Duration) -> Self {
         self.end_timeout = timeout.max(EndClock::IDLE);
@@ -1757,6 +1766,10 @@ impl<T: Transport + 'static> Transport for ManagedTransport<T> {
     /// reports `Broken` with nothing queued too, as a transport without a
     /// wrapper does (a dead connection's own error is kept); so does one
     /// whose inner lock is poisoned.
+    ///
+    /// `Ok(())` speaks for the queue and for the connection in place at the
+    /// end. What an earlier connection had taken and not delivered when it
+    /// broke is lost, and neither this report nor a statistic counts it.
     fn finish(&mut self) -> Result<(), TransportError> {
         let first = !self.ended;
         let (inner, woken) = self.end(|t| t.finish());
@@ -1948,7 +1961,7 @@ impl<T: Transport + 'static> ManagedTransport<T> {
 
 impl<T: Transport> Drop for ManagedTransport<T> {
     fn drop(&mut self) {
-        // Signal-and-detach — Drop must never block. The worker owns Arcs
+        // Signal-and-detach — Drop never joins. The worker owns Arcs
         // to everything it touches, observes the signal at its next
         // check (backoff waits are interruptible), and exits on its own.
         // Without this, a max_attempts: None worker would retry forever
@@ -1958,9 +1971,8 @@ impl<T: Transport> Drop for ManagedTransport<T> {
         // inside an inner `send_bytes` has no "next check" until that
         // send returns, and only the inner's cancel handle can return it.
         // The factory's slot is cancelled for the same reason, for a
-        // worker parked in a dial. Non-blocking here rests on the `TransportCancel` contract (an
-        // interrupt, never a wait) — the same reliance every cross-thread
-        // `cancel()` already has.
+        // worker parked in a dial. The one wait here is the wake handle's own:
+        // an SRT one closes the socket on this thread and lingers.
         self.latch
             .terminal(&self.shutdown, &self.active, &self.factory_cancel);
     }
