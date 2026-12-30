@@ -3786,8 +3786,10 @@ int tst_hls_publisher_builder_max_segment_duration_ms(struct TstHlsPublisherBuil
 /**
  * Set the slowest a client may take a response, in bytes a second
  * (default 32 768); `0` turns the rule off. A client that takes less over
- * a write timeout while a response is sent is reset. The other limits
- * keep their values.
+ * a write timeout is reset, while a response is sent (at the defaults one
+ * of less than about 0.9 MB is not judged then) and, where the server can
+ * count what the kernel holds, after the server has ended the connection.
+ * The other limits keep their values.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null.
  *

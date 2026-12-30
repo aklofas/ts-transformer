@@ -211,19 +211,19 @@ pub struct HttpLimits {
     /// 275 kbit/s (measured)); 0 turns the rule off. While the
     /// server sends a response's body, over each `write_timeout` the kernel
     /// must take at least this from it; the time between requests counts
-    /// for nothing, and the bytes that fill the kernel's buffer at a
-    /// response's start do not count. Only a response that outlasts the
-    /// kernel's buffer and hyper's by a `write_timeout` is judged: hyper
+    /// for nothing, and what the first write of a response takes does not
+    /// count (what the next ones put into the kernel's buffer does). Only a
+    /// response that outlasts the kernel's buffer and hyper's by a
+    /// `write_timeout` is judged this way: hyper
     /// lets go of a body once the rest of it fits in its write buffer (up
     /// to seven 64 KiB chunks, about 450 KB), and the kernel holds about
     /// 420 KB more at the default `send_buffer` on Linux, so a response
-    /// under about 0.9 MB is never judged, nor the last 0.9 MB of a larger
-    /// one. Where
+    /// under about 0.9 MB is not, nor the last 0.9 MB of a larger one. Where
     /// the kernel's count of the bytes it holds is read (Linux, macOS and
     /// Windows 10, version 1703 or later), a
-    /// connection the server has ended is held to it too: over each
-    /// `write_timeout` of its linger the client must take that much of what
-    /// is left. A client that takes less is reset and counted in
+    /// connection the server has ended is held to it too, however small the
+    /// response: over each `write_timeout` of its linger the client must take
+    /// that much of what is left, or all of it when less is left. A client that takes less is reset and counted in
     /// `write_timeouts`, at most one more `write_timeout` after the window
     /// ends. A client can stay just above the rate while it makes the
     /// server's kernel hold several MB (see `send_buffer`), and with 0 one
