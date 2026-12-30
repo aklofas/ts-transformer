@@ -17,7 +17,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::Ordering;
 
 use bytes::BufMut;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -384,7 +384,7 @@ pub(crate) struct ReaderRtp {
     pub(crate) clock: RtpClock,
     /// The next sequence number; every fanout of the session takes its
     /// numbers from it. Starts at a random value (RFC 3550 §5.1).
-    pub(crate) next_seq: Arc<AtomicU16>,
+    pub(crate) next_seq: Arc<crate::rtsp::server::fanout::SeqCounter>,
 }
 
 impl ReaderRtp {
@@ -392,7 +392,9 @@ impl ReaderRtp {
         Self {
             ssrc: crate::rtsp::server::rand_ssrc(),
             clock: RtpClock::new(0),
-            next_seq: Arc::new(AtomicU16::new(crate::rtsp::server::rand_seq())),
+            next_seq: Arc::new(crate::rtsp::server::fanout::SeqCounter::new(
+                crate::rtsp::server::rand_seq(),
+            )),
         }
     }
 }

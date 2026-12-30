@@ -7,7 +7,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
 use tokio::sync::broadcast;
@@ -95,6 +95,67 @@ impl SentCounters {
     }
 }
 
+/// A reader session's RTP sequence counter: every fanout of the session
+/// takes its numbers from it, and a PLAY reads from it the number it names.
+///
+/// A fanout's look at its cancel and its taking of a number are one step
+/// under this counter's lock, and a read waits for that step. A PAUSE
+/// fires the cancel before the PLAY behind it reads, so a retired fanout
+/// has either taken its number before that read or sees its cancel: the
+/// number the PLAY reads is the one its own fanout's first packet carries.
+pub(crate) struct SeqCounter {
+    next: std::sync::Mutex<u16>,
+    /// Stop between a fanout's look at the cancel and its numbering.
+    #[cfg(test)]
+    checked: std::sync::Mutex<Option<crate::rtsp::server::mount_rules::Pause>>,
+}
+
+impl SeqCounter {
+    pub(crate) fn new(first: u16) -> Self {
+        Self {
+            next: std::sync::Mutex::new(first),
+            #[cfg(test)]
+            checked: std::sync::Mutex::new(None),
+        }
+    }
+
+    // Nothing panics under the lock, and a number is valid at every moment.
+    fn lock(&self) -> std::sync::MutexGuard<'_, u16> {
+        self.next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The number the next packet takes. A fanout that has looked at its
+    /// cancel and not numbered yet takes its number first.
+    pub(crate) fn next(&self) -> u16 {
+        *self.lock()
+    }
+
+    /// The next number for a fanout whose cancel is `cancel`, or `None`
+    /// when that cancel has fired: the retired fanout sends nothing more.
+    fn take_unless_retired(&self, cancel: &CancellationToken) -> Option<u16> {
+        let mut next = self.lock();
+        if cancel.is_cancelled() {
+            return None;
+        }
+        #[cfg(test)]
+        crate::rtsp::server::mount_rules::Pause::hit(&self.checked);
+        let number = *next;
+        *next = number.wrapping_add(1);
+        Some(number)
+    }
+
+    /// Arms the stop between a fanout's look at the cancel and its
+    /// numbering; the test keeps the returned ends.
+    #[cfg(test)]
+    pub(crate) fn pause_before_numbering(
+        &self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        crate::rtsp::server::mount_rules::Pause::arm(&self.checked)
+    }
+}
+
 /// Per-peer dropped-frame counter, observable from outside the task.
 ///
 /// When constructed with [`Self::with_mount_total`], every `add` also
@@ -174,7 +235,7 @@ pub(crate) fn spawn_peer_fanout(
     cancel: CancellationToken,
     server_cancel: CancellationToken,
     ssrc: u32,
-    seq: Arc<AtomicU16>,
+    seq: Arc<SeqCounter>,
     clock: RtpClock,
     drop_counter: Arc<PeerDropCounter>,
     sent: Arc<SentCounters>,
@@ -212,13 +273,16 @@ pub(crate) fn spawn_peer_fanout(
                         }
                         // Retired while it was being taken: the fanout of a later PLAY
                         // may have this payload too.
-                        if cancel.is_cancelled() {
+                        // The look at the cancel and the numbering are one
+                        // step for a PLAY's read of the next number: after a
+                        // PAUSE it names a number this fanout does not take.
+                        let Some(number) = seq.take_unless_retired(&cancel) else {
                             return;
-                        }
+                        };
                         // Build RTP datagram: 12-byte header + payload.
                         datagram.clear();
                         datagram.resize(RTP_HEADER_LEN, 0);
-                        RtpHeader::new(seq.fetch_add(1, Ordering::Relaxed), clock.now_ticks(), ssrc)
+                        RtpHeader::new(number, clock.now_ticks(), ssrc)
                             .encode_into(&mut datagram);
                         datagram.extend_from_slice(&payload);
 
@@ -324,7 +388,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             0x12345678,
-            Arc::new(AtomicU16::new(1000)),
+            Arc::new(SeqCounter::new(1000)),
             RtpClock::new(0),
             drop_counter.clone(),
             Arc::default(),
@@ -382,7 +446,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             0xCAFEBABE,
-            Arc::new(AtomicU16::new(1)),
+            Arc::new(SeqCounter::new(1)),
             RtpClock::new(0),
             drop_counter.clone(),
             Arc::default(),
@@ -422,7 +486,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             0xCAFEBABE,
-            Arc::new(AtomicU16::new(1)),
+            Arc::new(SeqCounter::new(1)),
             RtpClock::new(0),
             drop_counter.clone(),
             Arc::clone(&sent),
@@ -464,7 +528,7 @@ mod tests {
         let (tx, rx) = broadcast::channel::<Bytes>(8);
         let sent = Arc::new(SentCounters::default());
         let cancel = CancellationToken::new();
-        let seq = Arc::new(AtomicU16::new(1));
+        let seq = Arc::new(SeqCounter::new(1));
         let handle = spawn_peer_fanout(
             rx,
             PeerTransport::Udp {
@@ -483,11 +547,11 @@ mod tests {
         tx.send(Bytes::from_static(&[0x47; 188])).unwrap();
         // The second frame is numbered only after the first one's send failed.
         let deadline = tokio::time::Instant::now() + bound;
-        while seq.load(Ordering::Relaxed) < 3 {
+        while seq.next() < 3 {
             assert!(
                 !handle.is_finished(),
                 "the fanout ended at a failed send, with {} frame(s) numbered",
-                seq.load(Ordering::Relaxed) - 1
+                seq.next() - 1
             );
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -526,7 +590,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             1,
-            Arc::new(AtomicU16::new(7)),
+            Arc::new(SeqCounter::new(7)),
             RtpClock::new(0),
             Arc::new(PeerDropCounter::default()),
             Arc::clone(&sent),
@@ -611,7 +675,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             1,
-            Arc::new(AtomicU16::new(1)),
+            Arc::new(SeqCounter::new(1)),
             RtpClock::new(0),
             Arc::new(PeerDropCounter::default()),
             Arc::default(),
@@ -656,7 +720,7 @@ mod tests {
             CancellationToken::new(),
             CancellationToken::new(),
             1,
-            Arc::new(AtomicU16::new(1)),
+            Arc::new(SeqCounter::new(1)),
             RtpClock::new(0),
             Arc::new(PeerDropCounter::default()),
             Arc::clone(&sent),
@@ -681,7 +745,7 @@ mod tests {
         let (ours, mut theirs) = tokio::io::duplex(4096);
         let (tx, rx) = broadcast::channel::<Bytes>(8);
         let cancel = CancellationToken::new();
-        let seq = Arc::new(AtomicU16::new(7));
+        let seq = Arc::new(SeqCounter::new(7));
         let probe = Arc::new(InterleavedWriteProbe::default());
         let (taken, go_on) = crate::rtsp::server::mount_rules::Pause::arm(&probe.taken);
         let handle = spawn_peer_fanout(
@@ -712,7 +776,75 @@ mod tests {
         let mut wire = Vec::new();
         theirs.read_to_end(&mut wire).await.unwrap();
         assert!(wire.is_empty(), "{} bytes were sent", wire.len());
-        assert_eq!(seq.load(Ordering::Relaxed), 7, "a number was used");
+        assert_eq!(seq.next(), 7, "a number was used");
+    }
+
+    /// A fanout that stands between its look at the cancel and its numbering
+    /// of a payload when a PAUSE retires it: the PLAY that follows names a
+    /// number the retired fanout does not take.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retired_fanout_takes_no_number_the_next_play_names() {
+        use tokio::io::AsyncReadExt;
+        let bound = std::time::Duration::from_secs(10);
+        let (ours, mut theirs) = tokio::io::duplex(4096);
+        let (tx, rx) = broadcast::channel::<Bytes>(8);
+        let cancel = CancellationToken::new();
+        let seq = Arc::new(SeqCounter::new(7));
+        let probe = Arc::new(InterleavedWriteProbe::default());
+        let (checked, go_on) = seq.pause_before_numbering();
+        let handle = spawn_peer_fanout(
+            rx,
+            PeerTransport::Interleaved {
+                writer: crate::rtsp::server::session::session_writer(ours),
+                rtp_channel: 0,
+                role_ended: CancellationToken::new(),
+                probe: Arc::clone(&probe),
+            },
+            cancel.clone(),
+            CancellationToken::new(),
+            1,
+            Arc::clone(&seq),
+            RtpClock::new(0),
+            Arc::new(PeerDropCounter::default()),
+            Arc::default(),
+        );
+        tx.send(Bytes::from_static(&[0x47; 188])).unwrap();
+        checked
+            .recv_timeout(bound)
+            .expect("the fanout looked at its cancel");
+        // A PAUSE retires the fanout, then a PLAY reads the number it names.
+        let (named_tx, named) = std::sync::mpsc::channel();
+        let pause_then_play = {
+            let (seq, cancel) = (Arc::clone(&seq), cancel.clone());
+            std::thread::spawn(move || {
+                cancel.cancel();
+                named_tx.send(seq.next()).unwrap();
+            })
+        };
+        // The read waits for a fanout that has looked and not numbered
+        // yet. One that does not wait names, within this margin, the number
+        // the fanout then takes.
+        let early = named
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .ok();
+        go_on.send(()).unwrap();
+        let named = early.unwrap_or_else(|| named.recv_timeout(bound).expect("the read ends"));
+        pause_then_play.join().unwrap();
+        tokio::time::timeout(bound, handle)
+            .await
+            .expect("the retired fanout ends")
+            .unwrap();
+        // The task held the only writer, so the stream has ended: one frame
+        // of four bytes, the RTP header and the payload.
+        let mut wire = Vec::new();
+        theirs.read_to_end(&mut wire).await.unwrap();
+        assert_eq!(wire.len(), 4 + RTP_HEADER_LEN + 188);
+        let sent = u16::from_be_bytes([wire[6], wire[7]]);
+        assert_eq!(sent, 7, "the retired fanout's packet");
+        assert_eq!(
+            named, 8,
+            "the PLAY names the number the retired fanout took"
+        );
     }
 
     /// A peer counter built with `with_mount_total` aggregates its drops
@@ -742,7 +874,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             0xCAFEBABE,
-            Arc::new(AtomicU16::new(1)),
+            Arc::new(SeqCounter::new(1)),
             RtpClock::new(0),
             drop_counter.clone(),
             Arc::default(),
@@ -782,7 +914,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             0,
-            Arc::new(AtomicU16::new(0)),
+            Arc::new(SeqCounter::new(0)),
             RtpClock::new(0),
             drop_counter,
             Arc::default(),
@@ -817,7 +949,7 @@ mod tests {
             cancel,
             server_cancel.clone(),
             0,
-            Arc::new(AtomicU16::new(0)),
+            Arc::new(SeqCounter::new(0)),
             RtpClock::new(0),
             drop_counter,
             Arc::default(),
@@ -862,7 +994,7 @@ mod tests {
             cancel.clone(),
             CancellationToken::new(),
             0xDEAD_BEEF,
-            Arc::new(AtomicU16::new(initial_seq)),
+            Arc::new(SeqCounter::new(initial_seq)),
             clock,
             drop_counter,
             Arc::default(),
