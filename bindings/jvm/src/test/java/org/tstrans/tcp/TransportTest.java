@@ -264,6 +264,31 @@ class TransportTest {
     }
 
     @Test
+    void intoMuxSenderWithANegativePsiIntervalOrBufferPacketsLeavesTheTransportOpen() throws Exception {
+        try (Cleanup c = new Cleanup()) {
+            Listener l = c.add(Listener.open(LOOPBACK_V4));
+            java.net.Socket client = plainClient(l, c);
+            Transport t = accept(l, c);
+            MuxerConfig negativePsi = MuxerConfig.builder().addVideo(0x101, VideoCodec.H264)
+                .psiIntervalMs(-1).build();
+            MuxerConfig negativeBuffer = MuxerConfig.builder().addVideo(0x101, VideoCodec.H264)
+                .bufferPackets(-1).build();
+            for (MuxerConfig refused : List.of(negativePsi, negativeBuffer)) {
+                MuxException e = assertThrows(MuxException.class, () -> t.intoMuxSender(refused));
+                assertEquals(MuxException.Kind.CONFIG_INVALID, e.kind());
+                assertEquals(InetAddress.getByAddress(new byte[] {127, 0, 0, 1}),
+                    t.peerAddr().getAddress(), "the refused config took the connection");
+            }
+            Sender tx = c.add(t.intoSender());
+            byte[] sent = packets(7);
+            tx.sendBytes(sent);
+            tx.flush();
+            client.setSoTimeout((int) scaledMs(PEER_WAIT_MS));
+            assertArrayEquals(sent, client.getInputStream().readNBytes(sent.length));
+        }
+    }
+
+    @Test
     void aShellFromAnAcceptedConnectionOutlivesTheListener() throws Exception {
         try (Cleanup c = new Cleanup()) {
             Listener l = c.add(Listener.open(LOOPBACK_V4));
