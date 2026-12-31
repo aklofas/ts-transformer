@@ -292,7 +292,7 @@ sha256 = "4f45ecb905535395e2efdd459dbf2aa11d80dc575bf8a800c0586fa98b4f0dfb"
 
 [[file]]
 path = "crates/tst-core/tests/fixtures/tls/README.md"
-sha256 = "ae78086b7df4677e2d432492dc2ebbe6b040de183a1a1169b44c960ee4e9f466"
+sha256 = "0ec1fb1f07285122d680bc86a7ca35a777a8455f91656a8d55eb1cfcaabdf690"
 
 [[file]]
 path = "crates/tst-core/tests/fixtures/tls/ec-cert.pem"

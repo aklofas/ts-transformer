@@ -15,3 +15,6 @@ openssl rsa -in rsa.pem -traditional -out rsa-key.pkcs1.pem && rm rsa.pem
 openssl ecparam -name prime256v1 -genkey -out ec-key.sec1.pem
 openssl req -x509 -key ec-key.sec1.pem -out ec-cert.pem $ext
 ```
+
+After regenerating them, run `bash scripts/gen/fixture-manifest.sh` so that
+`tests/coverage/fixture-hashes.toml` holds the new files' hashes.
