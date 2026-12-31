@@ -1505,7 +1505,15 @@ async fn linger_until(
         }
         let now = tokio::time::Instant::now();
         let wake = match (read_on_until, held) {
-            (Some(until), _) if now >= until => return LingerEnd::Taken,
+            (Some(until), _) if now >= until => {
+                // A pass that comes late has read one piece of what the
+                // client sent in time: the rest is read before the close.
+                return if discard_arrived(sock, &mut buf, &mut discarded) {
+                    LingerEnd::Taken
+                } else {
+                    LingerEnd::Flooded
+                };
+            }
             (Some(until), _) => until,
             (None, _) if now >= deadline => return LingerEnd::Stalled,
             // The kernel tells nobody when the client takes a byte: ask it.
@@ -1516,19 +1524,13 @@ async fn linger_until(
             biased;
             // The server's stop fires it too.
             _ = activity.evict.cancelled() => {
-                // A close follows when a newcomer has the place, and a
-                // close with input unread is a reset: what has arrived is
-                // read first, without a wait. The socket itself is asked:
-                // the runtime may not have heard of the bytes yet.
-                use std::io::Read as _;
-                let raw = socket2::SockRef::from(sock);
-                while let Ok(n @ 1..) = (&*raw).read(&mut buf) {
-                    discarded += n;
-                    if discarded > LINGER_DISCARD_CAP {
-                        return LingerEnd::Flooded;
-                    }
-                }
-                return LingerEnd::Stopped;
+                // A close follows when a newcomer has the place: what has
+                // arrived is read first.
+                return if discard_arrived(sock, &mut buf, &mut discarded) {
+                    LingerEnd::Stopped
+                } else {
+                    LingerEnd::Flooded
+                };
             }
             r = sock.readable(), if !client_ended => {
                 if r.is_err() {
@@ -1586,6 +1588,22 @@ async fn linger_until(
             window = (now, now_held);
         }
     }
+}
+
+/// Reads and discards what has arrived on a lingering `sock`, without a
+/// wait, before a close: a close with input unread is a reset. Counts it in
+/// `discarded`; whether that is still within [`LINGER_DISCARD_CAP`]. The
+/// socket itself is asked: the runtime may not have heard of the bytes yet.
+fn discard_arrived(sock: &TcpStream, buf: &mut [u8], discarded: &mut usize) -> bool {
+    use std::io::Read as _;
+    let raw = socket2::SockRef::from(sock);
+    while let Ok(n @ 1..) = (&*raw).read(buf) {
+        *discarded += n;
+        if *discarded > LINGER_DISCARD_CAP {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether the kernel reports `sock`'s connection gone. A pending error that
@@ -3313,8 +3331,14 @@ mod tests {
     }
 
     fn unread(sock: &TcpStream) -> Unread {
+        unread_on(&socket2::SockRef::from(sock))
+    }
+
+    /// [`unread`], for a second handle of the server's socket: it looks
+    /// while the linger holds the guard.
+    fn unread_on(sock: &socket2::Socket) -> Unread {
         let mut buf = vec![std::mem::MaybeUninit::uninit(); 128 * 1024];
-        match socket2::SockRef::from(sock).peek(&mut buf) {
+        match sock.peek(&mut buf) {
             Ok(0) => Unread::Ended,
             Ok(n) => Unread::Bytes(n),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Unread::Nothing,
@@ -3887,6 +3911,104 @@ mod tests {
                     newcomer.is_cancelled(),
                     "the row's precondition is not met: no newcomer came once the linger had \
                      discarded the client's first bytes"
+                );
+                assert!(
+                    guard.reset,
+                    "windows={windows}: {PART} bytes twice are within the cap"
+                );
+                assert!(matches!(guard.ending(), Ending::Reset));
+            });
+        }
+    }
+
+    /// A server whose thread is late at the end of `LINGER_READ_ON` has had
+    /// one look at what the client sent in time, and a close with the rest
+    /// unread would be a reset: it reads what has arrived first, without a
+    /// wait.
+    #[test]
+    fn what_a_client_sent_in_time_is_read_before_the_close_by_a_late_server() {
+        use std::io::Write;
+        const SENT: usize = 16 * 1024;
+        let seen = [false, true].map(|windows| {
+            on_a_paused_runtime(async {
+                let (mut guard, mut client) = lingering_guard().await;
+                let server = socket2::SockRef::from(&*guard.sock()).try_clone().unwrap();
+                let late = async move {
+                    tokio::time::sleep(LINGER_READ_ON * 4 / 5).await;
+                    client.write_all(&[b'x'; SENT]).unwrap();
+                    until("the client's bytes have arrived", || {
+                        unread_on(&server) == Unread::Bytes(SENT)
+                    });
+                    // The time passes with no turn of the server's thread.
+                    tokio::time::advance(LINGER_READ_ON * 2 / 5).await;
+                    client
+                };
+                let began = Instant::now();
+                let (_, client) = tokio::join!(guard.linger_on(windows, |_| Some(0)), late);
+                assert!(
+                    began.elapsed() >= LINGER_READ_ON,
+                    "the row's precondition is not met: the linger ended after {:?}",
+                    began.elapsed()
+                );
+                let left = unread(guard.sock());
+                let closes = matches!(guard.ending(), Ending::Close);
+                drop(guard);
+                (left, closes, read_to_the_end(client))
+            })
+        });
+        // Nothing of the client's left unread; every byte, then a close.
+        let whole = || (Unread::Nothing, true, (16 * 1024, false));
+        assert_eq!(
+            seen,
+            [whole(), whole()],
+            "in the form for the other systems, then in the form for Windows"
+        );
+    }
+
+    /// What a late server reads before that close counts under
+    /// `LINGER_DISCARD_CAP` with what the linger has discarded: over it,
+    /// the connection is reset.
+    #[test]
+    fn what_a_late_server_reads_before_the_close_is_held_to_the_discard_cap() {
+        use std::io::Write;
+        // Within the cap each, over it together.
+        const PART: usize = 40 * 1024;
+        const _: () = assert!(PART <= LINGER_DISCARD_CAP && 2 * PART > LINGER_DISCARD_CAP);
+        for windows in [false, true] {
+            on_a_paused_runtime(async {
+                let (mut guard, mut client) = lingering_guard().await;
+                let server = socket2::SockRef::from(&*guard.sock()).try_clone().unwrap();
+                let late = async move {
+                    tokio::time::sleep(LINGER_READ_ON / 5).await;
+                    client.write_all(&vec![b'x'; PART]).unwrap();
+                    until("the client's bytes have arrived", || {
+                        unread_on(&server) == Unread::Bytes(PART)
+                    });
+                    // The linger discards them: the clock stands still
+                    // while this task takes its turns.
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    while unread_on(&server) != Unread::Nothing {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "the row's precondition is not met: the linger has not \
+                             discarded the client's first bytes"
+                        );
+                        tokio::task::yield_now().await;
+                    }
+                    client.write_all(&vec![b'x'; PART]).unwrap();
+                    until("the client's later bytes have arrived", || {
+                        unread_on(&server) == Unread::Bytes(PART)
+                    });
+                    // The time passes with no turn of the server's thread.
+                    tokio::time::advance(LINGER_READ_ON).await;
+                    client
+                };
+                let began = Instant::now();
+                tokio::join!(guard.linger_on(windows, |_| Some(0)), late);
+                assert!(
+                    began.elapsed() >= LINGER_READ_ON,
+                    "the row's precondition is not met: the linger ended after {:?}",
+                    began.elapsed()
                 );
                 assert!(
                     guard.reset,
