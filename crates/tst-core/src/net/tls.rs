@@ -5,6 +5,9 @@
 
 use std::path::Path;
 
+use rustls::pki_types::pem::{self, PemObject};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
 /// Why a certificate, key or trust bundle could not be loaded.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -81,7 +84,7 @@ fn build_server_config(
     key_pem: &[u8],
     key_what: &str,
 ) -> Result<rustls::ServerConfig, TlsLoadError> {
-    let certs = rustls_pemfile::certs(&mut &cert_pem[..])
+    let certs = pem_blocks::<CertificateDer<'static>>(cert_pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|source| TlsLoadError::Pem {
             what: cert_what.into(),
@@ -92,7 +95,9 @@ fn build_server_config(
             what: cert_what.into(),
         });
     }
-    let key = rustls_pemfile::private_key(&mut &key_pem[..])
+    let key = pem_blocks::<PrivateKeyDer<'static>>(key_pem)
+        .next()
+        .transpose()
         .map_err(|source| TlsLoadError::Pem {
             what: key_what.into(),
             source,
@@ -106,12 +111,44 @@ fn build_server_config(
         .map_err(TlsLoadError::Config)
 }
 
+/// Every block of type `T` in `pem`. Blocks of other kinds are skipped, but a
+/// damaged certificate, key, CRL or other known kind is an error for every `T`.
+fn pem_blocks<T: PemObject + 'static>(pem: &[u8]) -> impl Iterator<Item = std::io::Result<T>> + '_ {
+    // The reader form, on the slice itself: it keeps the line end in the line
+    // an error quotes (`T::pem_slice_iter` drops it) and does not buffer a
+    // second copy of a private key (`T::pem_reader_iter` does).
+    pem::ReadIter::<_, T>::new(pem).map(|block| block.map_err(pem_error))
+}
+
+/// The parse error as [`TlsLoadError::Pem`] carries it. The text is written
+/// here because `pem::Error` prints markers and lines as lists of byte values.
+fn pem_error(e: pem::Error) -> std::io::Error {
+    let text = match e {
+        pem::Error::Io(e) => return e,
+        pem::Error::MissingSectionEnd { end_marker } => {
+            format!(
+                "section end {:?} missing",
+                String::from_utf8_lossy(&end_marker)
+            )
+        }
+        pem::Error::IllegalSectionStart { line } => {
+            format!(
+                "illegal section start: {:?}",
+                String::from_utf8_lossy(&line)
+            )
+        }
+        pem::Error::Base64Decode(e) => e,
+        other => format!("{other:?}"),
+    };
+    std::io::Error::new(std::io::ErrorKind::InvalidData, text)
+}
+
 /// Parse a PEM bundle of trust anchors (for verifying a private CA's server
 /// certificate). A bundle with no certificate is an error.
 pub fn load_root_store(pem: &[u8]) -> Result<rustls::RootCertStore, TlsLoadError> {
     let what = "the trust bundle";
     let mut roots = rustls::RootCertStore::empty();
-    for cert in rustls_pemfile::certs(&mut &pem[..]) {
+    for cert in pem_blocks::<CertificateDer<'static>>(pem) {
         let cert = cert.map_err(|source| TlsLoadError::Pem {
             what: what.into(),
             source,
