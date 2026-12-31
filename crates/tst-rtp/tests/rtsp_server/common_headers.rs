@@ -1,6 +1,6 @@
 //! The request headers the server reads on every method: `Require` and
 //! `Proxy-Require` (RFC 2326 §12.32 / §12.27), `Timestamp` (§12.38),
-//! `Connection` (RFC 7826 §18.11) and `Session` (RFC 2326 §12.37), and the
+//! `Connection` (RFC 7826 §18.12) and `Session` (RFC 2326 §12.37), and the
 //! PLAY reply's `RTP-Info` (§12.33) and the DESCRIBE reply's `Content-Base`
 //! (§C.1.1), over raw sockets.
 
@@ -127,7 +127,7 @@ fn require_is_answered_551_listing_every_tag() {
     server.stop().ok();
 }
 
-/// `Proxy-Require` is for proxies (RFC 7826 §18.38): an origin server
+/// `Proxy-Require` is for proxies (RFC 7826 §18.37): an origin server
 /// ignores it.
 #[test]
 fn proxy_require_is_ignored() {

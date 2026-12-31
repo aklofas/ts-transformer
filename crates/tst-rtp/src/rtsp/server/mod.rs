@@ -389,7 +389,9 @@ pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSes
 /// other method (methods are case-sensitive) is answered `501 Not
 /// Implemented`. A request whose request line or a header holds a control
 /// byte other than a tab is answered `400 Bad Request`, whatever its
-/// method, and of it only a `CSeq` that is digits is echoed. GET_PARAMETER
+/// method, and of it only a `CSeq` that is digits is echoed (a
+/// `Content-Length` such a byte makes unreadable is answered `413` and
+/// the connection closed, as any malformed one). GET_PARAMETER
 /// is a liveness ping: a body is ignored, and the answer is an empty `200`
 /// that names the connection's session.
 ///
