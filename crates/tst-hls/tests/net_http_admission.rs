@@ -2692,8 +2692,14 @@ fn a_slow_reader_of_a_closed_connection_gets_every_byte() {
     // sizing of its buffer. A loopback client lets more in only a 64 KiB
     // segment at a time, so it reads fast enough to move one each write
     // timeout.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let (send_buffer, segment, rate) = ("0", 188 * 11_200, 512 * 1024);
+    // Windows takes a write that waits whole, and only once enough of what it
+    // holds has gone: at 512 KiB/s the slowest write was taken after 0.98 to
+    // 1.01 s, 524 280 bytes read, so the write timeout decided the row. At
+    // this rate that many bytes take 125 ms, an eighth of the write timeout.
+    #[cfg(windows)]
+    let (send_buffer, segment, rate) = ("0", 188 * 56_000, 4 * 1024 * 1024);
     // macOS's own sizing takes about 340 KB, so the buffer is asked for, and
     // its client's window opens by 261 KB at a time: at this rate about every
     // quarter of a second. A small buffer asked for keeps the kernel from
@@ -2712,8 +2718,15 @@ fn a_slow_reader_of_a_closed_connection_gets_every_byte() {
     let (status, len, have) = read_head(&mut s);
     assert_eq!((status, len), (200, segment));
     let watch = timeline::Watch::start(&s);
-    // About four seconds for the whole body, three on macOS.
-    let (end, took, got) = read_at_rate_hitting(&mut s, rate, SLACK * 2, |_, got| watch.read(got));
+    // About four seconds for the whole body, three on macOS, two and a half
+    // on Windows.
+    let (mut last_read, mut longest) = (Instant::now(), Duration::ZERO);
+    let (end, took, got) = read_at_rate_hitting(&mut s, rate, SLACK * 2, |_, got| {
+        longest = longest.max(last_read.elapsed());
+        last_read = Instant::now();
+        watch.read(got);
+    });
+    let idle = last_read.elapsed();
     let seen = watch.stop();
     let st = p.server_stats().unwrap();
     // A reset prints the timeline's figures in its own message.
@@ -2723,7 +2736,8 @@ fn a_slow_reader_of_a_closed_connection_gets_every_byte() {
     assert_eq!(
         (end, have + got),
         (End::Eof, segment),
-        "the end after {took:?}; {st:?}; {seen}"
+        "the end after {took:?}, {idle:?} after the last read that gave bytes (the longest time \
+         between two before it {longest:?}); {st:?}; {seen}"
     );
     assert!(
         took > 2 * write_timeout,
