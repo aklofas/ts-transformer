@@ -23,23 +23,29 @@ use std::time::Duration;
 /// and closes the connection, which frees the place, once the client has
 /// taken every byte. That close comes at once when the client has ended its
 /// side; otherwise the server reads on for up to 250 ms more, since a close
-/// with bytes from the client unread is a reset (a newcomer at the cap takes
-/// such a place at once on Linux and macOS; a client still sending when the
-/// connection is closed can be reset by the close). It resets the
-/// connection when the client takes nothing for `write_timeout` or less than
-/// `min_send_rate` over one, sends more than 64 KiB, the network reports the
-/// connection gone, or the server stops, or, at the cap, once the client has
-/// taken nothing for 3 s (half of `write_timeout` when shorter) and a newcomer
-/// of another source takes its place (see `max_connections`). A client still
-/// reading gets every byte unless one of these ends it, and the kernel never
-/// holds unsent bytes for more connections than the cap. The server reads that
-/// count on Linux, macOS and Windows 10, version 1703 or later:
-/// elsewhere the client's end of its side ends the wait with a close, so a
-/// client that ends its side and reads nothing leaves its bytes in the
-/// kernel, and a client still reading one `write_timeout` after the server's
-/// end is reset. There a client that takes the whole response but keeps its
-/// socket open also holds its place until `write_timeout`, and is then reset
-/// and counted in `write_timeouts`.
+/// with bytes from the client unread is a reset. A newcomer at the cap takes
+/// such a place, and the connection is closed at once, what its client has
+/// sent by then read first: on Linux and macOS as soon as the client has taken
+/// every byte, on Windows once the server's look at its count, every 50 ms,
+/// has found that (a newcomer before it is refused). A client still sending
+/// when the connection is closed can be reset by the close. The server resets
+/// the connection when the client takes nothing for `write_timeout` or less
+/// than `min_send_rate` over one, sends more than 64 KiB, the network reports
+/// the connection gone, or the server stops, or, at the cap, once the client
+/// has taken nothing for 3 s (half of `write_timeout` when shorter) and a
+/// newcomer of another source takes its place (see `max_connections`). A
+/// client still reading gets every byte unless one of these ends it, and the
+/// kernel never holds unsent bytes for more connections than the cap. On
+/// Windows the server's stop closes in order a connection whose client has
+/// taken every byte and is still read, its side being shut by then. The server
+/// counts the bytes its kernel holds on Linux, macOS and Windows 10, version
+/// 1703 or later. Where it cannot, the client's end of its side ends the wait
+/// with a close, so a client that ends its side and reads nothing leaves its
+/// bytes in the kernel, and a client still reading one `write_timeout` after
+/// the server's end is reset (on Windows closed in order, its side being
+/// shut). There a client that takes the whole response but keeps its socket
+/// open also holds its place until `write_timeout`, and is then counted in
+/// `write_timeouts`.
 ///
 /// Each connection's receive buffer in the kernel is set to 64 KiB, which no
 /// field here changes: a request head is at most that large, and the server

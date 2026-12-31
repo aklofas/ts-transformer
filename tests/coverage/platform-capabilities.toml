@@ -396,9 +396,9 @@ learns that the client has taken every byte from the kernel's count,
 which the server reads for a newcomer only on Linux (`SIOCOUTQ`, the
 server's FIN counted as one) and macOS (`SO_NWRITE`, the send buffer's
 bytes, the FIN not counted); on Windows the lingering connection reads
-its own count (`SIO_TCP_INFO`) at its next look, then reads on for what
-the client sends for up to 250 ms before it frees the place, and
-a newcomer that comes before that is refused. One more keeps a client's place at the cap while its request
+its own count (`SIO_TCP_INFO`) at its next look, up to 50 ms on: a
+newcomer takes the place from then, and one that comes before is
+refused. One more keeps a client's place at the cap while its request
 waits unread in the kernel (`FIONREAD`, read on Linux and macOS only):
 elsewhere that client can be closed for a newcomer. Eleven more need a
 newcomer at the cap to find a client that has taken nothing, read from

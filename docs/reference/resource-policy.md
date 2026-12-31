@@ -606,7 +606,7 @@ the HLS guide).
 | Request head | `max_header_bytes`, `max_headers` | refuse: answered `431` and the connection closed | `heads_too_large` |
 | Handshake, request head, idle keep-alive | `request_timeout`, 10 s | the connection is closed | `request_timeouts`, `tls_handshake_failures` for a failed handshake |
 | Connection ended by the server, bytes still in the kernel | the place under the cap, until the client has taken them; where the server cannot count them, at most one `write_timeout` | a client that takes nothing for `write_timeout`, or less than `min_send_rate` over one, is reset; at the cap, a newcomer of another source takes its place once its client has taken nothing for 3 s (or half of `write_timeout`) | `write_timeouts`, `connections_evicted` |
-| Connection ended by the server, every byte taken, the client's side still open | the place under the cap, 250 ms, while what the client sends is read and discarded (64 KiB over the whole end) | the connection is closed; at the cap, a newcomer takes its place at once (Linux and macOS) | none |
+| Connection ended by the server, every byte taken, the client's side still open | the place under the cap, 250 ms, while what the client sends is read and discarded (64 KiB over the whole end) | the connection is closed; at the cap, a newcomer takes its place at once (on Windows from the server's next look at its count, up to 50 ms on; one that comes before is refused) | none |
 
 ## RTSP client
 
