@@ -52,6 +52,12 @@ generator = "cargo run -p tst-core --features fixture-tools --bin strip-conforma
 no_private_corpus = true
 
 [[group]]
+root = "crates/tst-core/tests/fixtures/tls"
+origin = "synthetic"
+generator = "openssl req / ecparam (the commands are in fixtures/tls/README.md)"
+no_private_corpus = true
+
+[[group]]
 root = "crates/tst-webrtc/tests/fixtures"
 origin = "synthetic"
 generator = "crates/tst-webrtc/tests/fixtures/regen.sh (ffmpeg-synthesized test patterns: one IDR access unit per codec and a 30-frame H.264 GOP); mod.rs holds the test viewer and HTTP helpers that read them"
