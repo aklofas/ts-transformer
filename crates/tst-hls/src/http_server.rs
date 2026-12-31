@@ -2634,7 +2634,9 @@ mod tests {
             let (taken, _a) = accepted_pair(None).await;
             assert_eq!(taken.try_write(&[0u8; 376]).unwrap(), 376);
             let (holding, _b) = accepted_pair(Some(4096)).await;
-            // More than the client's window: the rest waits unacknowledged.
+            // More than the client's kernel takes: the rest waits
+            // unacknowledged.
+            set_send_buffer(&holding, HOLDING_SEND_BUFFER);
             holding.writable().await.unwrap();
             while holding.try_write(&[0u8; 64 * 1024]).is_ok() {}
             let (open, _c) = accepted_pair(None).await;
@@ -2694,6 +2696,19 @@ mod tests {
             assert!(holder.activity.evict.is_cancelled());
         });
     }
+
+    /// The send buffer a row sets on the server's socket to have its kernel
+    /// hold bytes for a client that reads nothing through a 4 096-byte
+    /// receive buffer; 0, elsewhere than on macOS, leaves the system's own.
+    /// macOS enlarges a set receive buffer as it fills, at most twice, each
+    /// time by 16 segments (`tcp_sbrcv_grow_rwin` in its `tcp_subr.c`): over
+    /// loopback such a client's kernel acknowledges at most about 530 KB
+    /// while the client reads nothing.
+    const HOLDING_SEND_BUFFER: u64 = if cfg!(target_os = "macos") {
+        4 * 1024 * 1024
+    } else {
+        0
+    };
 
     /// An accepted connection and its client, whose receive buffer is
     /// `client_buffer` when given.
@@ -3289,6 +3304,19 @@ mod tests {
         std::net::TcpStream,
     ) {
         let (sock, _) = listener.accept().await.unwrap();
+        guard_holding_on(bytes, sock, client).await
+    }
+
+    /// [`guard_holding`] on the server's side `sock` of the connection.
+    async fn guard_holding_on(
+        bytes: usize,
+        sock: TcpStream,
+        client: std::net::TcpStream,
+    ) -> (
+        StallGuard,
+        oneshot::Receiver<StallGuard>,
+        std::net::TcpStream,
+    ) {
         let (back, lingering) = oneshot::channel();
         let cancel = CancellationToken::new();
         let activity = Arc::new(Activity::new(&sock, &cancel));
@@ -4177,11 +4205,16 @@ mod tests {
     /// low). Before the linger has said so, that look alone decides.
     #[test]
     fn a_newcomer_at_the_cap_takes_the_place_of_a_connection_that_is_still_read() {
+        // More than the client's kernel takes while the client reads nothing:
+        // the server's holds the rest unacknowledged.
+        const BYTES: usize = if cfg!(target_os = "macos") {
+            2 * 1024 * 1024
+        } else {
+            16 * 1024
+        };
         let source = Source::of("192.0.2.1".parse().unwrap());
         for windows in [false, true] {
             on_a_paused_runtime(async {
-                // More than the client's window: the kernel holds the rest
-                // unacknowledged for as long as the client reads nothing.
                 let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let (domain, stream) = (socket2::Domain::IPV4, socket2::Type::STREAM);
                 let client = socket2::Socket::new(domain, stream, None).unwrap();
@@ -4189,8 +4222,11 @@ mod tests {
                 client
                     .connect(&listener.local_addr().unwrap().into())
                     .unwrap();
-                let (guard, lingering, _client) =
-                    guard_holding(16 * 1024, listener, client.into()).await;
+                let (sock, _) = listener.accept().await.unwrap();
+                // Room for every byte at once: a write that waited would let
+                // the paused clock run on to the write timeout.
+                set_send_buffer(&sock, HOLDING_SEND_BUFFER);
+                let (guard, lingering, client) = guard_holding_on(BYTES, sock, client.into()).await;
                 drop(guard);
                 let mut guard = lingering.await.unwrap();
                 let places = Arc::new(Semaphore::new(1));
@@ -4201,7 +4237,12 @@ mod tests {
                     places.available_permits(),
                     0,
                     "windows={windows}: the row's precondition is not met: the place was free \
-                     before the linger had said that the client has taken every byte"
+                     before the linger had said that the client has taken every byte; of {BYTES} \
+                     bytes written the kernel holds {:?} unacknowledged, the client's receive \
+                     buffer reads {:?}, the server's send buffer {:?}",
+                    guard.unacknowledged(),
+                    socket2::SockRef::from(&client).recv_buffer_size(),
+                    socket2::SockRef::from(&*guard.sock()).send_buffer_size(),
                 );
                 let began = Instant::now();
                 let linger = async {
