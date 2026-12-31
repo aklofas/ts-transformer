@@ -1549,6 +1549,7 @@ fn segment_taken(addr: SocketAddr) -> Option<(usize, usize)> {
         }
     };
     let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+    assert!(head.starts_with("http/1.1 200 "), "{head}");
     let len: usize = head
         .lines()
         .find_map(|l| l.strip_prefix("content-length:"))
@@ -1590,7 +1591,7 @@ fn a_response_in_progress_is_never_cut_for_a_newcomer() {
     }
     silent.stop();
     let st = p.server_stats().unwrap();
-    let cut: Vec<_> = taken.iter().filter(|(got, len)| got < len).collect();
+    let cut: Vec<_> = taken.iter().filter(|&&t| t != (SEGMENT, SEGMENT)).collect();
     assert_eq!(taken.len(), 10, "{tries} tries; {st:?}");
     assert!(cut.is_empty(), "cut (bytes, of): {cut:?}; {st:?}");
     p.finish().unwrap();
@@ -2249,22 +2250,26 @@ fn under_a_short_write_timeout_a_place_is_taken_after_half_of_it() {
         "max_connections=1&write_timeout=2000",
         STALLING_SEGMENT,
     );
+    let t0 = Instant::now();
     let mut stalled = connect_small_window(addr);
     stalled
         .write_all(get("/segment_00000.ts").as_bytes())
         .unwrap();
-    let t0 = Instant::now();
     let _ = server_stats_when(&p, |s| s.connections_accepted >= 1);
     while status_from(addr, SECOND, Duration::ZERO) != Some(200) {
         assert!(t0.elapsed() < SLACK, "no newcomer was served");
         std::thread::sleep(Duration::from_millis(50));
     }
+    let served = t0.elapsed();
     let st = p.server_stats().unwrap();
     assert_eq!(
         (st.connections_evicted, st.write_timeouts),
         (1, 0),
-        "served {:?} after the request; {st:?}",
-        t0.elapsed()
+        "served {served:?} after the connect; {st:?}"
+    );
+    assert!(
+        served >= Duration::from_secs(1),
+        "the place was taken {served:?} after the connect"
     );
     p.finish().unwrap();
 }
