@@ -2696,8 +2696,9 @@ fn a_slow_reader_of_a_closed_connection_gets_every_byte() {
     let (send_buffer, segment, rate) = ("0", 188 * 11_200, 512 * 1024);
     // Windows takes a write that waits whole, and only once enough of what it
     // holds has gone: at 512 KiB/s the slowest write was taken after 0.98 to
-    // 1.01 s, 524 280 bytes read, so the write timeout decided the row. At
-    // this rate that many bytes take 125 ms, an eighth of the write timeout.
+    // 1.01 s, so the write timeout decided the row. What it holds goes in
+    // steps of the client's whole window, 654 854 bytes there: at this rate
+    // one takes 156 ms, about a sixth of the write timeout.
     #[cfg(windows)]
     let (send_buffer, segment, rate) = ("0", 188 * 56_000, 4 * 1024 * 1024);
     // macOS's own sizing takes about 340 KB, so the buffer is asked for, and
