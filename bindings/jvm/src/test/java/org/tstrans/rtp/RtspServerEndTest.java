@@ -265,7 +265,8 @@ class RtspServerEndTest {
             assertEquals(0, server.stats().connectionsResetUndelivered());
             long began = System.nanoTime();
             server.stop();
-            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            // Before the default of 10 s, counted from the end, could pass.
+            deadline = began + TimeUnit.SECONDS.toNanos(9);
             while (server.stats().connectionsResetUndelivered() == 0) {
                 assertTrue(System.nanoTime() < deadline, "not reset");
                 Thread.sleep(20);

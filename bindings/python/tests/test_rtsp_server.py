@@ -1511,7 +1511,8 @@ def test_a_stopped_server_counts_the_reader_it_resets_at_the_undelivered_timeout
             assert server.stats().connections_reset_undelivered == 0
             began = time.monotonic()
             server.stop()
-            deadline = time.monotonic() + 10
+            # Before the default of 10 s, counted from the end, could pass.
+            deadline = began + 9
             while server.stats().connections_reset_undelivered == 0:
                 assert time.monotonic() < deadline, "not reset"
                 time.sleep(0.02)
