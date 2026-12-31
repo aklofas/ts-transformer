@@ -291,6 +291,26 @@ path = "crates/tst-core/tests/fixtures/subtitles/webvtt_multi_program_with_klv.t
 sha256 = "4f45ecb905535395e2efdd459dbf2aa11d80dc575bf8a800c0586fa98b4f0dfb"
 
 [[file]]
+path = "crates/tst-core/tests/fixtures/tls/README.md"
+sha256 = "ae78086b7df4677e2d432492dc2ebbe6b040de183a1a1169b44c960ee4e9f466"
+
+[[file]]
+path = "crates/tst-core/tests/fixtures/tls/ec-cert.pem"
+sha256 = "3aa62998b4d5873ceff903d60997026b2eda6da905cd553469f5b28c718e788f"
+
+[[file]]
+path = "crates/tst-core/tests/fixtures/tls/ec-key.sec1.pem"
+sha256 = "9c68c4a0f9f66f792017e10985b48aebf7e4ec9225f9c71d1ff89c17da838293"
+
+[[file]]
+path = "crates/tst-core/tests/fixtures/tls/rsa-cert.pem"
+sha256 = "bbf124887c851edc97dd3472c12967f2f864cf531dc4c3d91ef22dfa6729c213"
+
+[[file]]
+path = "crates/tst-core/tests/fixtures/tls/rsa-key.pkcs1.pem"
+sha256 = "bbdd86cf212a9bbd71fa1fd739ef42ac9a277b2a931e8956ff4a0ce420870b67"
+
+[[file]]
 path = "crates/tst-integration/tests/fixtures/scenarios/aac-audio-only/golden.json"
 sha256 = "a5c3e6fddced9fa48e37d5202bbea082dcc6f7eaf0732d5835955fc424ac9eb8"
 
