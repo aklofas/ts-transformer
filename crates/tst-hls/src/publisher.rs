@@ -597,7 +597,7 @@ mod tests {
 
     /// The segments a scripted stream leaves behind: video at 20 Hz up to
     /// `video_until` and again from 15 s, a keyframe every `key_every`, KLV
-    /// every `klv_every` from 0 to 20 s (all in milliseconds).
+    /// every `klv_every` from 0 to 20 s (all in milliseconds; 0: no KLV).
     fn segments_of(
         video_until: u32,
         key_every: u32,
@@ -619,7 +619,7 @@ mod tests {
             if caller_cuts && at == 7000 {
                 shell.cut_segment().unwrap();
             }
-            if at % klv_every == 0 {
+            if klv_every > 0 && at % klv_every == 0 {
                 shell.push_klv(&KLV, pts, 0).unwrap();
             }
         }
@@ -637,7 +637,7 @@ mod tests {
     /// and the ones video makes, on a keyframe or not.
     #[test]
     fn every_segment_of_a_mux_publisher_begins_with_pat_and_pmt() {
-        const NEVER: u32 = 1_000_000;
+        const NEVER: u32 = 0;
         for (what, video_until, key_every, klv_every, caller_cuts, at_least) in [
             ("no video", 0, 1000, 30, false, 9),
             ("no video, sparse", 0, 1000, 1500, false, 9),
@@ -724,7 +724,7 @@ mod tests {
     /// adds no table: the bytes of 20 s of video, alone and with KLV.
     #[test]
     fn a_stream_with_video_carries_no_extra_tables() {
-        for (klv_every, want) in [(1_000_000, 151_152), (30, 276_360)] {
+        for (klv_every, want) in [(0, 150_964), (30, 276_360)] {
             let bytes: usize = segments_of(15_000, 1000, klv_every, false)
                 .iter()
                 .map(Vec::len)
