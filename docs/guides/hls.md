@@ -563,8 +563,8 @@ Windows the count of the bytes the client has not taken comes from the
 system's TCP statistics and has not been verified on a path that loses
 packets: if those count a byte sent again twice, a connection that has had
 many sent again is closed as one whose client has taken every byte, and its
-place freed while the kernel still holds bytes for the client (a client whose
-bytes arrive after the server's last read loses them to the reset). Where the
+place freed while the kernel still holds bytes for the client (they are lost
+to the reset if bytes from the client arrive after the server's last read). Where the
 server cannot
 count what its kernel holds (other than Linux, macOS and Windows 10, version
 1703 or later), it shuts its side, the client's end of its side ends the wait
