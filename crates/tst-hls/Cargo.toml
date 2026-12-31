@@ -103,6 +103,10 @@ tst-test-helpers = { path = "../tst-test-helpers" }
 # A self-signed certificate for the `hlss://` admission tests.
 rcgen = "0.14"
 httpdate = "1"
+# `test-util` gives the server's unit tests a paused clock, so a test of a
+# wait reads what it took from a virtual clock, exactly. Test builds only:
+# the library's own tokio dependency above does not enable it.
+tokio = { version = "1.50", features = ["test-util"] }
 
 [target.'cfg(windows)'.dev-dependencies.windows-sys]
 # The server's TCP state in the admission tests' failure messages.

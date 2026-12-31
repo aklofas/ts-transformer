@@ -495,10 +495,12 @@ impl Held {
     }
 
     /// Frees the places of connections the server has ended whose clients
-    /// have taken every byte ([`Activity::ended_and_taken`]). A linger looks
-    /// at the kernel's count only every [`LINGER_POLL`], so a newcomer at the
-    /// cap would otherwise be refused a place about to be freed, as when a
-    /// client reads its whole response and connects again at once.
+    /// have taken every byte ([`Activity::ended_and_taken`]), and closes
+    /// them. A linger looks at the kernel's count only every
+    /// [`LINGER_POLL`] and then reads on for up to [`LINGER_READ_ON`], so a
+    /// newcomer at the cap would otherwise be refused a place about to be
+    /// freed, as when a client reads its whole response and connects again
+    /// at once.
     fn free_taken(&mut self) {
         let mut at = 0;
         while at < self.list.len() {
@@ -508,6 +510,8 @@ impl Held {
             }
             if let Some(holder) = self.remove(at) {
                 unpoisoned(&holder.place).take();
+                // Its socket goes with its place: the linger ends now.
+                holder.activity.evict.cancel();
             }
         }
     }
@@ -677,9 +681,10 @@ struct Activity {
     /// Counts the runs of responses: one begins at a request that finds
     /// none in progress.
     runs: AtomicU64,
-    /// Ends the connection with a close: its place went to a newcomer. A
-    /// child of the connection's own cancel, so the server's stop ends it
-    /// too.
+    /// Ends the connection with a close: its place went to a newcomer,
+    /// while it was idle or once its client had taken every byte
+    /// ([`Held::free_taken`]). A child of the connection's own cancel, so
+    /// the server's stop ends it too.
     evict: CancellationToken,
     /// Ends the connection with a reset: its place went to a newcomer while
     /// its client took nothing. The connection's own cancel, which the
@@ -832,14 +837,16 @@ impl Activity {
     }
 
     /// Whether the server has ended the connection and its client has
-    /// acknowledged every byte, the server's FIN too where the kernel counts
-    /// it: its linger closes it at its next look at the count. Never where
-    /// the kernel is not asked.
+    /// taken every byte, as its linger counts them ([`all_taken`]: a client
+    /// that keeps its socket open holds back its acknowledgement of the
+    /// server's FIN for tens of milliseconds): all the linger still does is
+    /// read what the client sends, for up to [`LINGER_READ_ON`]. Never
+    /// where the kernel is not asked.
     fn ended_and_taken(&self) -> bool {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         return self.ended.load(Ordering::Relaxed)
             && !self.closed.load(Ordering::Relaxed)
-            && unacknowledged_fd(self.fd) == Some(0);
+            && unacknowledged_fd(self.fd).is_some_and(all_taken);
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         false
     }
@@ -1180,17 +1187,30 @@ const LINGER_POLL: Duration = Duration::from_millis(50);
 /// default `max_header_bytes`. A client that sends more is reset.
 const LINGER_DISCARD_CAP: usize = 64 * 1024;
 
+/// How long a lingering connection whose client has taken every byte is
+/// still read, for what the client sends, before it is closed: a close with
+/// bytes from the client unread, or with more of them on their way, is a
+/// reset, which can cost the client bytes its kernel has acknowledged and
+/// its program has not read. A client that has ended its side is not waited
+/// for. One that keeps its side open holds its place for this much longer,
+/// unless a newcomer at the cap takes it; one still sending when the time
+/// has passed can be reset by the close.
+const LINGER_READ_ON: Duration = Duration::from_millis(250);
+
 /// What ended a linger.
 enum LingerEnd {
-    /// The client has taken every byte: the connection is closed.
+    /// The client has taken every byte, and has ended its side or sent
+    /// nothing the server has not read for [`LINGER_READ_ON`]: the
+    /// connection is closed.
     Taken,
     /// The kernel reports the connection gone: an error is pending on a
     /// socket it has closed (the client's reset, its own time-out); on
     /// macOS, the socket is closed with bytes the client never
-    /// acknowledged; on Windows, a read fails. On Linux and macOS an error
-    /// that leaves the connection open, such as the one an ICMP unreachable
-    /// leaves on Linux, does not end the linger; elsewhere every pending
-    /// error does.
+    /// acknowledged; on Windows, a read fails; once the client has taken
+    /// every byte, the shutdown of the server's side fails. On Linux and
+    /// macOS an error that leaves the connection open, such as the one an
+    /// ICMP unreachable leaves on Linux, does not end the linger; elsewhere
+    /// every pending error does.
     Gone,
     /// The client took nothing for `write_timeout`, or less than
     /// `min_send_rate` over one.
@@ -1198,7 +1218,8 @@ enum LingerEnd {
     /// The client sent more than [`LINGER_DISCARD_CAP`].
     Flooded,
     /// The server stopped, or a newcomer took the place of a connection
-    /// whose client took nothing ([`Activity::cut`]).
+    /// whose client took nothing ([`Activity::cut`]) or had taken every
+    /// byte ([`Activity::evict`]; that one is closed).
     Stopped,
 }
 
@@ -1273,13 +1294,23 @@ impl StallGuard {
     /// held, the client's end of its side ends it with a close, and it is
     /// reset one `write_timeout` after it began.
     ///
-    /// On Windows the write side stays open until the close: there the zero
-    /// linger chooses only how the shutdown that `closesocket` starts itself
-    /// goes ("the closesocket function implicitly causes a shutdown sequence
-    /// to occur if it has not already happened", Winsock's "Graceful
-    /// Shutdown, Linger Options, and Socket Closure"), so a connection shut
-    /// first is closed in order, never reset. Its FIN follows the close, once
-    /// the client has taken every byte. Where the kernel gives no count
+    /// A client that has taken every byte may still be sending, or have
+    /// sent what the server has not read, and a close then is a reset. So
+    /// the reading goes on, within the same [`LINGER_DISCARD_CAP`], until
+    /// the client's end of its side or for [`LINGER_READ_ON`], and the close
+    /// follows; a newcomer at the cap that takes the place, or the server's
+    /// stop, ends it at once. A client whose end the server has read is
+    /// closed without that wait. One still sending when the time has passed
+    /// can be reset by the close, which cuts nothing of its response.
+    ///
+    /// On Windows the write side stays open until the client has taken
+    /// every byte: there the zero linger chooses only how the shutdown that
+    /// `closesocket` starts itself goes ("the closesocket function
+    /// implicitly causes a shutdown sequence to occur if it has not already
+    /// happened", Winsock's "Graceful Shutdown, Linger Options, and Socket
+    /// Closure"), so a connection shut first is closed in order, never
+    /// reset. Its FIN follows once the client has taken every byte, when
+    /// nothing is left for a reset to cut. Where the kernel gives no count
     /// (`SIO_TCP_INFO` came with Windows 10, version 1703) nothing would
     /// tell the server when to send it, so there the write side is shut as
     /// elsewhere, and the close after it is in order.
@@ -1308,7 +1339,10 @@ impl StallGuard {
             write_timeout: self.write_timeout,
             min_send_rate: self.min_send_rate,
         };
-        match linger_until(sock, windows, count, self.client_ended, rule, &self.cancel).await {
+        // The server's stop fires it too.
+        let stop = &self.activity.evict;
+        let ended = self.client_ended;
+        match linger_until(sock, windows, count, ended, &mut self.shut, rule, stop).await {
             LingerEnd::Taken => self.taken = true,
             LingerEnd::Stopped => {}
             LingerEnd::Gone => self.reset = true,
@@ -1408,14 +1442,17 @@ struct Rule {
 }
 
 /// The linger's wait (see [`StallGuard::linger`]) on a socket whose write
-/// side is shut (open on Windows).
+/// side is shut (`shut`; open on Windows until the client has taken every
+/// byte). `stop` ends it: the server's stop, or a newcomer that takes the
+/// connection's place.
 async fn linger_until(
     sock: &TcpStream,
     windows: bool,
     count: impl Fn(&TcpStream) -> Option<usize>,
     mut client_ended: bool,
+    shut: &mut bool,
     rule: Rule,
-    cancel: &CancellationToken,
+    stop: &CancellationToken,
 ) -> LingerEnd {
     let timeout = rule.write_timeout.min(FAR_FUTURE);
     let mut deadline = tokio::time::Instant::now() + timeout;
@@ -1424,29 +1461,42 @@ async fn linger_until(
     let mut window = (tokio::time::Instant::now(), held);
     let mut discarded = 0usize;
     let mut buf = [0u8; 4096];
+    // Once the client has taken every byte: until when it is still read.
+    let mut read_on_until = None;
     loop {
         // Once at most the server's FIN is left, the client has taken every
         // byte. A reset that came since the last look for one can make the
         // count on Windows fail, or read 0 (nothing is in flight any more).
-        if held.map_or(client_ended, all_taken) {
-            return if reset_pending(sock, windows) {
-                LingerEnd::Gone
-            } else {
-                LingerEnd::Taken
-            };
+        if read_on_until.is_none() && held.map_or(client_ended, all_taken) {
+            if reset_pending(sock, windows) {
+                return LingerEnd::Gone;
+            }
+            // Its end read, the client has sent all it will.
+            if client_ended {
+                return LingerEnd::Taken;
+            }
+            // It fails only on a connection the kernel has ended.
+            if !*shut {
+                let write_side = std::net::Shutdown::Write;
+                if socket2::SockRef::from(sock).shutdown(write_side).is_err() {
+                    return LingerEnd::Gone;
+                }
+                *shut = true;
+            }
+            read_on_until = Some(tokio::time::Instant::now() + LINGER_READ_ON);
         }
         let now = tokio::time::Instant::now();
-        if now >= deadline {
-            return LingerEnd::Stalled;
-        }
-        // The kernel tells nobody when the client takes a byte: ask it.
-        let wake = match held {
-            Some(_) => deadline.min(now + LINGER_POLL),
-            None => deadline,
+        let wake = match (read_on_until, held) {
+            (Some(until), _) if now >= until => return LingerEnd::Taken,
+            (Some(until), _) => until,
+            (None, _) if now >= deadline => return LingerEnd::Stalled,
+            // The kernel tells nobody when the client takes a byte: ask it.
+            (None, Some(_)) => deadline.min(now + LINGER_POLL),
+            (None, None) => deadline,
         };
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => return LingerEnd::Stopped,
+            _ = stop.cancelled() => return LingerEnd::Stopped,
             r = sock.readable(), if !client_ended => {
                 if r.is_err() {
                     return LingerEnd::Gone;
@@ -1464,6 +1514,13 @@ async fn linger_until(
                 }
             }
             _ = tokio::time::sleep_until(wake) => {}
+        }
+        // Every byte is taken: only the reading above goes on.
+        if read_on_until.is_some() {
+            if client_ended {
+                return LingerEnd::Taken;
+            }
+            continue;
         }
         if reset_pending(sock, windows) {
             return LingerEnd::Gone;
@@ -1604,10 +1661,13 @@ fn unread_fd(fd: std::os::fd::RawFd) -> Option<usize> {
 /// documented, and was not measured on a path that loses packets. If it
 /// does, the count reads low by every byte sent again since the connection
 /// began: once those are more than the kernel holds it reads 0, and a client
-/// that has not taken the last bytes is let go. Its connection is then
-/// closed in order (no byte is cut) and its place freed, while the kernel
-/// goes on holding the bytes, outside the cap, `write_timeout` and
-/// `min_send_rate`.
+/// that has not taken the last bytes is let go, as one that has taken them
+/// all: the server's side is shut, and the connection is closed once the
+/// client has ended its side or [`LINGER_READ_ON`] has passed. Its place is
+/// then free while the kernel goes on holding the bytes, outside the cap,
+/// `write_timeout` and `min_send_rate`. No byte is cut unless the client is
+/// still sending then: that close is a reset, and cuts what the kernel
+/// holds.
 #[cfg(windows)]
 fn unacknowledged(sock: &TcpStream, written: u64) -> Option<usize> {
     use std::os::windows::io::AsRawSocket;
@@ -2436,8 +2496,9 @@ mod tests {
     }
 
     /// At the cap, a connection the server has ended whose client has taken
-    /// every byte gives its place up at once; one whose kernel still holds
-    /// bytes for its client keeps it, as does one the server has not ended.
+    /// every byte gives its place up at once, its FIN acknowledged or not;
+    /// one whose kernel still holds bytes for its client keeps it, as does
+    /// one the server has not ended.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn an_ended_connection_whose_client_has_taken_every_byte_gives_up_its_place() {
@@ -2446,6 +2507,7 @@ mod tests {
             let places = Arc::new(Semaphore::new(3));
             let mut held = Held::default();
             let (taken, _a) = accepted_pair(None).await;
+            assert_eq!(taken.try_write(&[0u8; 376]).unwrap(), 376);
             let (holding, _b) = accepted_pair(Some(4096)).await;
             // More than the client's window: the rest waits unacknowledged.
             holding.writable().await.unwrap();
@@ -2460,10 +2522,21 @@ mod tests {
             join(&holding, true);
             join(&open, false);
             assert_eq!(places.available_permits(), 0);
+            until("the client has acknowledged what it was sent", || {
+                unacknowledged(&taken, 376) == Some(0)
+            });
+            // Shut, as an ended connection is. A client that keeps its
+            // socket open holds back its acknowledgement of the FIN, which
+            // Linux counts until then.
+            let write_side = std::net::Shutdown::Write;
+            socket2::SockRef::from(&taken).shutdown(write_side).unwrap();
             held.free_taken();
             assert_eq!(places.available_permits(), 1);
             assert_eq!(held.places_of(source), 2);
             assert!(!held.list.iter().any(|h| Arc::ptr_eq(h, &freed)));
+            // Its linger, which may still read what its client sends, ends.
+            assert!(freed.activity.evict.is_cancelled());
+            assert!(!held.list.iter().any(|h| h.activity.evict.is_cancelled()));
         });
     }
 
@@ -2951,6 +3024,36 @@ mod tests {
             .block_on(f)
     }
 
+    /// A runtime whose clock is paused: it moves only while every task
+    /// waits, and then to the next timer, so a wait takes no real time and
+    /// what it took is read from the clock exactly.
+    fn on_a_paused_runtime<T>(f: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    /// What a client does on a thread of its own; a paused clock stands
+    /// still meanwhile.
+    async fn busy<T: Send + 'static>(client: impl FnOnce() -> T + Send + 'static) -> T {
+        tokio::task::spawn_blocking(client).await.unwrap()
+    }
+
+    /// Waits until `met`, a row's precondition `what`.
+    fn until(what: &str, mut met: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !met() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the row's precondition is not met: {what}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// No write hands the kernel more than `send_buffer`, one buffer or
     /// several.
     #[test]
@@ -3067,7 +3170,13 @@ mod tests {
 
     /// Whether the client, reading everything, sees its connection reset
     /// rather than closed.
-    fn reset_seen_by(mut client: std::net::TcpStream) -> bool {
+    fn reset_seen_by(client: std::net::TcpStream) -> bool {
+        read_to_the_end(client).1
+    }
+
+    /// What the client reads to the end of its connection: the bytes, and
+    /// whether the end is a reset rather than a close.
+    fn read_to_the_end(mut client: std::net::TcpStream) -> (usize, bool) {
         use std::io::Read;
         // macOS refuses every socket option (`EINVAL`) once both directions
         // are shut, as after the reset; a read there never waits.
@@ -3075,21 +3184,40 @@ mod tests {
             Err(e) if cfg!(target_os = "macos") && e.kind() == io::ErrorKind::InvalidInput => {}
             set => set.unwrap(),
         }
-        let mut buf = [0u8; 16 * 1024];
+        let (mut got, mut buf) = (0, [0u8; 16 * 1024]);
         loop {
             match client.read(&mut buf) {
-                Ok(0) => return false,
-                Ok(_) => {}
+                Ok(0) => return (got, false),
+                Ok(n) => got += n,
                 Err(e)
                     if matches!(
                         e.kind(),
                         io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
                     ) =>
                 {
-                    return true;
+                    return (got, true);
                 }
                 Err(e) => panic!("{e}"),
             }
+        }
+    }
+
+    /// What the client has sent that the server has not read.
+    #[derive(Debug, PartialEq)]
+    enum Unread {
+        Nothing,
+        Bytes(usize),
+        /// No bytes, and the client has ended its side.
+        Ended,
+    }
+
+    fn unread(sock: &TcpStream) -> Unread {
+        let mut buf = vec![std::mem::MaybeUninit::uninit(); 128 * 1024];
+        match socket2::SockRef::from(sock).peek(&mut buf) {
+            Ok(0) => Unread::Ended,
+            Ok(n) => Unread::Bytes(n),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Unread::Nothing,
+            Err(e) => panic!("{e}"),
         }
     }
 
@@ -3248,7 +3376,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), linger)
                 .await
                 .expect("a count of 0 ends the linger");
-            assert!(!guard.shut, "the close itself sends the end on Windows");
+            assert!(guard.shut, "the server's end follows the bytes it holds");
             assert!(matches!(guard.ending(), Ending::Close));
             drop(guard);
             let mut got = Vec::new();
@@ -3352,6 +3480,230 @@ mod tests {
                     0,
                     "{seen}"
                 );
+            });
+        }
+    }
+
+    /// The count can say that the client has taken every byte while bytes
+    /// it sent wait unread, and a close with those unread is a reset: the
+    /// first end the client sees where the server's side is still open, as
+    /// on Windows. They are read first, in each form.
+    #[test]
+    fn what_a_client_sent_is_read_before_the_close_that_follows_every_byte_taken() {
+        use std::io::Write;
+        const SENT: usize = 16 * 1024;
+        let seen = [false, true].map(|windows| {
+            on_a_runtime(async {
+                let (mut guard, mut client) = lingering_guard().await;
+                client.write_all(&[b'x'; SENT]).unwrap();
+                until("the client's bytes have arrived", || {
+                    unread(guard.sock()) != Unread::Nothing
+                });
+                guard.linger_on(windows, |_| Some(0)).await;
+                let left = unread(guard.sock());
+                drop(guard);
+                (left, read_to_the_end(client))
+            })
+        });
+        // Nothing of the client's left unread; every byte, then a close.
+        let whole = || (Unread::Nothing, (16 * 1024, false));
+        assert_eq!(
+            seen,
+            [whole(), whole()],
+            "in the form for the other systems, then in the form for Windows"
+        );
+    }
+
+    /// What the client sends once it has taken every byte is read too, up
+    /// to its end of its side, which ends the wait.
+    #[test]
+    fn what_a_client_sends_after_it_has_taken_every_byte_is_read_up_to_its_end() {
+        use std::io::Write;
+        const PART: usize = 8 * 1024;
+        for windows in [false, true] {
+            on_a_paused_runtime(async {
+                let (mut guard, mut client) = lingering_guard().await;
+                client.write_all(&[b'x'; PART]).unwrap();
+                until("the client's first bytes have arrived", || {
+                    unread(guard.sock()) != Unread::Nothing
+                });
+                let began = Instant::now();
+                let read = Arc::new(AtomicBool::new(false));
+                let linger = async {
+                    guard.linger_on(windows, |_| Some(0)).await;
+                    read.store(true, Ordering::Relaxed);
+                    began.elapsed()
+                };
+                let later = async {
+                    // The clock moves only while the server waits: by now it
+                    // has read what had come.
+                    tokio::time::sleep(LINGER_READ_ON / 2).await;
+                    let read = Arc::clone(&read);
+                    busy(move || {
+                        client.write_all(&[b'x'; PART]).unwrap();
+                        client.shutdown(std::net::Shutdown::Write).unwrap();
+                        // The clock stands still until the linger has ended,
+                        // or has not for long.
+                        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                        while !read.load(Ordering::Relaxed) && std::time::Instant::now() < deadline
+                        {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        client
+                    })
+                    .await
+                };
+                let (took, client) = tokio::join!(linger, later);
+                assert!(
+                    took >= LINGER_READ_ON / 2 && took < LINGER_READ_ON,
+                    "windows={windows}: the linger ended after {took:?}: before the client's \
+                     later bytes, or only at its bound"
+                );
+                assert_eq!(unread(guard.sock()), Unread::Ended, "windows={windows}");
+                assert!(matches!(guard.ending(), Ending::Close));
+                drop(guard);
+                assert_eq!(read_to_the_end(client), (16 * 1024, false));
+            });
+        }
+    }
+
+    /// A client that has taken every byte and keeps its side open is read
+    /// for `LINGER_READ_ON` more, the server's side shut, and then closed.
+    #[test]
+    fn a_client_that_keeps_its_side_open_is_closed_a_read_on_after_it_has_taken_every_byte() {
+        for windows in [false, true] {
+            on_a_paused_runtime(async {
+                let (mut guard, client) = lingering_guard().await;
+                let began = Instant::now();
+                guard.linger_on(windows, |_| Some(0)).await;
+                let took = began.elapsed();
+                // The paused clock moves from timer to timer: to this
+                // wait's own, within a timer's millisecond.
+                assert!(
+                    took >= LINGER_READ_ON && took < LINGER_READ_ON + Duration::from_millis(10),
+                    "windows={windows}: the linger ended after {took:?}"
+                );
+                assert!(guard.shut, "windows={windows}");
+                assert!(matches!(guard.ending(), Ending::Close));
+                drop(guard);
+                assert_eq!(read_to_the_end(client), (16 * 1024, false));
+            });
+        }
+    }
+
+    /// A client that has ended its side is not waited for, whether the
+    /// server had read its end before or reads it now.
+    #[test]
+    fn a_client_that_has_ended_its_side_is_closed_as_soon_as_it_has_taken_every_byte() {
+        use tokio::io::AsyncReadExt;
+        for (windows, end_read) in [(false, false), (false, true), (true, false), (true, true)] {
+            on_a_paused_runtime(async {
+                let (mut guard, client) = lingering_guard().await;
+                client.shutdown(std::net::Shutdown::Write).unwrap();
+                if end_read {
+                    assert_eq!(guard.read(&mut [0u8; 1]).await.unwrap(), 0);
+                    assert!(guard.client_ended);
+                } else {
+                    until("the client's end has arrived", || {
+                        unread(guard.sock()) == Unread::Ended
+                    });
+                }
+                let began = Instant::now();
+                guard.linger_on(windows, |_| Some(0)).await;
+                // No timer ended it: the paused clock has not moved.
+                assert_eq!(
+                    began.elapsed(),
+                    Duration::ZERO,
+                    "windows={windows}, its end read before: {end_read}"
+                );
+                assert!(matches!(guard.ending(), Ending::Close));
+                drop(guard);
+                assert_eq!(read_to_the_end(client), (16 * 1024, false));
+            });
+        }
+    }
+
+    /// What a lingering client sends is held to `LINGER_DISCARD_CAP` over
+    /// the whole linger: the bytes discarded before it had taken every byte
+    /// count on.
+    #[test]
+    fn the_discard_cap_counts_on_once_the_client_has_taken_every_byte() {
+        use std::io::Write;
+        // Within the cap each, over it together.
+        const PART: usize = 40 * 1024;
+        const _: () = assert!(PART <= LINGER_DISCARD_CAP && 2 * PART > LINGER_DISCARD_CAP);
+        for windows in [false, true] {
+            on_a_runtime(async {
+                let (mut guard, mut client) = lingering_guard().await;
+                client.write_all(&vec![b'x'; PART]).unwrap();
+                until("the client's bytes have arrived", || {
+                    unread(guard.sock()) != Unread::Nothing
+                });
+                let client = std::cell::RefCell::new(client);
+                let sent_again = std::cell::Cell::new(false);
+                let count = |sock: &TcpStream| {
+                    if sent_again.get() {
+                        return Some(0);
+                    }
+                    // The kernel holds bytes until the linger has discarded
+                    // what the client sent first; then the client sends as
+                    // much again and has taken every byte.
+                    if unread(sock) != Unread::Nothing {
+                        return Some(16 * 1024);
+                    }
+                    client.borrow_mut().write_all(&vec![b'x'; PART]).unwrap();
+                    sent_again.set(true);
+                    Some(0)
+                };
+                tokio::time::timeout(Duration::from_secs(5), guard.linger_on(windows, count))
+                    .await
+                    .expect("the linger ends");
+                assert!(
+                    sent_again.get(),
+                    "the row's precondition is not met: the client sent nothing once the \
+                     linger had discarded its first bytes"
+                );
+                assert!(
+                    guard.reset,
+                    "windows={windows}: {PART} bytes twice are within the cap"
+                );
+                assert!(matches!(guard.ending(), Ending::Reset));
+            });
+        }
+    }
+
+    /// While a connection whose client has taken every byte is still read,
+    /// a newcomer that takes its place closes it at once, and the server's
+    /// stop resets it at once.
+    #[test]
+    fn a_newcomer_or_the_servers_stop_ends_the_reading_on_at_once() {
+        for (windows, stop) in [(false, false), (false, true), (true, false), (true, true)] {
+            on_a_paused_runtime(async {
+                let (mut guard, _client) = lingering_guard().await;
+                let ends = if stop {
+                    guard.cancel.clone()
+                } else {
+                    guard.activity.evict.clone()
+                };
+                let began = Instant::now();
+                let linger = async {
+                    guard.linger_on(windows, |_| Some(0)).await;
+                    began.elapsed()
+                };
+                let end = async {
+                    tokio::time::sleep(LINGER_READ_ON / 2).await;
+                    ends.cancel();
+                };
+                let (took, ()) = tokio::join!(linger, end);
+                assert!(
+                    took >= LINGER_READ_ON / 2 && took < LINGER_READ_ON,
+                    "windows={windows}, the server's stop: {stop}: the linger ended after {took:?}"
+                );
+                match guard.ending() {
+                    Ending::Reset => assert!(stop, "windows={windows}: a newcomer reset it"),
+                    Ending::Close => assert!(!stop, "windows={windows}: the stop closed it"),
+                    Ending::Linger(_) => unreachable!("it lingers already"),
+                }
             });
         }
     }
