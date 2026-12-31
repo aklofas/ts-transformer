@@ -1206,8 +1206,9 @@ const LINGER_DISCARD_CAP: usize = 64 * 1024;
 /// reset, which can cost the client bytes its kernel has acknowledged and
 /// its program has not read. A client that has ended its side is not waited
 /// for. One that keeps its side open holds its place for this much longer,
-/// unless a newcomer at the cap takes it; one still sending when the time
-/// has passed can be reset by the close.
+/// unless a newcomer at the cap takes it. Before the close the server reads
+/// what has arrived, without a wait: only a client whose bytes arrive after
+/// that last read can be reset by the close.
 const LINGER_READ_ON: Duration = Duration::from_millis(250);
 
 /// What ended a linger.
@@ -1312,10 +1313,11 @@ impl StallGuard {
     /// the reading goes on, within the same [`LINGER_DISCARD_CAP`], until
     /// the client's end of its side or for [`LINGER_READ_ON`], and the close
     /// follows; a newcomer at the cap that takes the place, or the server's
-    /// stop, ends it at once, after a read, without a wait, of what has
-    /// arrived. A client whose end the server has read is closed without
-    /// that wait. One still sending when the time has passed can be reset
-    /// by the close, which cuts nothing of its response.
+    /// stop, ends it at once. A client whose end the server has read is
+    /// closed without that wait. Before the close the server reads what has
+    /// arrived, without a wait: only a client whose bytes arrive after that
+    /// last read can be reset by the close, which cuts nothing of its
+    /// response.
     ///
     /// On Windows the write side stays open until the client has taken
     /// every byte: there the zero linger chooses only how the shutdown that
@@ -1716,9 +1718,9 @@ fn unread_fd(fd: std::os::fd::RawFd) -> Option<usize> {
 /// all: the server's side is shut, and the connection is closed once the
 /// client has ended its side or [`LINGER_READ_ON`] has passed. Its place is
 /// then free while the kernel goes on holding the bytes, outside the cap,
-/// `write_timeout` and `min_send_rate`. No byte is cut unless the client is
-/// still sending then: that close is a reset, and cuts what the kernel
-/// holds.
+/// `write_timeout` and `min_send_rate`. No byte is cut unless bytes of the
+/// client's arrive after the server's last read: that close is a reset, and
+/// cuts what the kernel holds.
 #[cfg(windows)]
 fn unacknowledged(sock: &TcpStream, written: u64) -> Option<usize> {
     use std::os::windows::io::AsRawSocket;
