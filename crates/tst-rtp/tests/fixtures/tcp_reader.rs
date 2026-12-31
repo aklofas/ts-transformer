@@ -87,12 +87,15 @@ pub fn queues(port: u16, peer: &TcpStream) -> Option<(usize, usize)> {
 
 /// State, received and not read, sent and not acknowledged.
 fn row(port: u16, reader: SocketAddr) -> Option<(u8, usize, usize)> {
+    let SocketAddr::V4(reader) = reader else {
+        panic!("{reader} is not IPv4")
+    };
     // The port alone would do for one address, not for two. A reset or closed
     // connection may show for a moment as TIME_WAIT or CLOSE, with nothing
     // held.
     tcp_rows(port)
         .into_iter()
-        .find(|r| SocketAddr::V4(r.peer) == reader && !matches!(r.state, 6 | 7))
+        .find(|r| r.peer == reader && !matches!(r.state, 6 | 7))
         .map(|r| (r.state, r.unread, r.held))
 }
 

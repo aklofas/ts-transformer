@@ -439,7 +439,10 @@ fn one_source_fills_the_cap_with_its_own_connections_only() {
                 kernel(rig.port, &r).filter(|k| k.1 > 16 * 1024).map(drop)
             });
             r.shutdown(Shutdown::Write).unwrap();
-            rig.until_reset(n.saturating_sub(room));
+            wait_for(scaled(Duration::from_secs(10)), || {
+                in_time(n);
+                (rig.resets() == n.saturating_sub(room)).then_some(())
+            });
             stalled.push(r);
             wait_for(scaled(Duration::from_secs(5)), || {
                 in_time(n);

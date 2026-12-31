@@ -447,13 +447,20 @@ impl Rounds {
             rig.server.stats().connections_reset_send_memory,
             fixtures::tcp_reader::table_reads()
         );
-        assert!(
-            round < Self::TOO_LONG,
-            "the row's precondition is not met: a round took {round:?}; {seen}"
-        );
+        let long = round >= Self::TOO_LONG;
         let Some((_, held)) = row else {
-            panic!("the reader is not kept: its connection is gone {seen}");
+            let precondition = if long {
+                format!("; the row's precondition is not met either: a round took {round:?}")
+            } else {
+                String::new()
+            };
+            panic!("the reader is not kept: its connection is gone {seen}{precondition}");
         };
+        assert!(
+            !long,
+            "the row's precondition is not met: a round took {round:?}; the connection is still \
+             there {seen}"
+        );
         if held < self.held {
             self.fell = Instant::now();
         }
