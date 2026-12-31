@@ -225,17 +225,16 @@ fn listen_url_is_refused_by_the_sender_open() {
 #[test]
 fn tcp_sender_open_refused_returns_null_with_io_or_timeout() {
     // Port 1 is privileged and almost certainly not open; we override the
-    // connect_timeout to 100ms so the test doesn't stall.
-    let url = CString::new("tcp://127.0.0.1:1?connect_timeout=100ms").unwrap();
+    // connect_timeout (whole seconds) so the test doesn't stall.
+    let url = CString::new("tcp://127.0.0.1:1?connect_timeout=1").unwrap();
     let handle = unsafe { tst_tcp_sender_open(url.as_ptr()) };
-    // Either the URL fails to parse the timeout param (TcpConfig) or the
-    // connection is refused (TcpIo) or times out (TcpConnectTimeout).
-    // All three are acceptable failure codes here; we just require null + negative.
     assert!(handle.is_null(), "expected null for refused connection");
     let code = unsafe { tst_get_last_error() };
+    // Windows takes about 2 s to refuse a loopback connect, so there the
+    // timeout comes first.
     assert!(
-        code < 0,
-        "expected a negative error code for refused connection, got {code}"
+        code == TstError::TcpIo as i32 || code == TstError::TcpConnectTimeout as i32,
+        "expected TcpIo or TcpConnectTimeout for refused connection, got {code}"
     );
 }
 
