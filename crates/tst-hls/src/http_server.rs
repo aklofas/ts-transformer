@@ -1212,9 +1212,8 @@ const LINGER_READ_ON: Duration = Duration::from_millis(250);
 
 /// What ended a linger.
 enum LingerEnd {
-    /// The client has taken every byte, and has ended its side or sent
-    /// nothing the server has not read for [`LINGER_READ_ON`]: the
-    /// connection is closed.
+    /// The client has taken every byte, and has ended its side, or
+    /// [`LINGER_READ_ON`] has passed since: the connection is closed.
     Taken,
     /// The kernel reports the connection gone: an error is pending on a
     /// socket it has closed (the client's reset, its own time-out); on
@@ -1232,7 +1231,8 @@ enum LingerEnd {
     Flooded,
     /// The server stopped, or a newcomer took the place of a connection
     /// whose client took nothing ([`Activity::cut`]) or had taken every
-    /// byte ([`Activity::evict`]; that one is closed).
+    /// byte ([`Activity::evict`]; that one is closed, what its client had
+    /// sent read first).
     Stopped,
 }
 
@@ -1312,9 +1312,10 @@ impl StallGuard {
     /// the reading goes on, within the same [`LINGER_DISCARD_CAP`], until
     /// the client's end of its side or for [`LINGER_READ_ON`], and the close
     /// follows; a newcomer at the cap that takes the place, or the server's
-    /// stop, ends it at once. A client whose end the server has read is
-    /// closed without that wait. One still sending when the time has passed
-    /// can be reset by the close, which cuts nothing of its response.
+    /// stop, ends it at once, after a read, without a wait, of what has
+    /// arrived. A client whose end the server has read is closed without
+    /// that wait. One still sending when the time has passed can be reset
+    /// by the close, which cuts nothing of its response.
     ///
     /// On Windows the write side stays open until the client has taken
     /// every byte: there the zero linger chooses only how the shutdown that
@@ -1323,7 +1324,10 @@ impl StallGuard {
     /// happened", Winsock's "Graceful Shutdown, Linger Options, and Socket
     /// Closure"), so a connection shut first is closed in order, never
     /// reset. Its FIN follows once the client has taken every byte, when
-    /// nothing is left for a reset to cut. Where the kernel gives no count
+    /// nothing is left for a reset to cut: from then on a connection that
+    /// the server stops, or whose client sends too much, is closed in order
+    /// too, but for what a close does with bytes of the client's left
+    /// unread. Where the kernel gives no count
     /// (`SIO_TCP_INFO` came with Windows 10, version 1703) nothing would
     /// tell the server when to send it, so there the write side is shut as
     /// elsewhere, and the close after it is in order.

@@ -1271,11 +1271,10 @@ fn at_the_cap_with_every_response_in_progress_a_newcomer_is_refused_and_a_freed_
 /// A connection the server has ended keeps its place while it lingers and
 /// no newcomer takes it. A silent client's head deadline ends it: where the
 /// server reads its kernel's count (Linux, macOS, Windows) the kernel holds
-/// nothing once the client has the server's end, so the place is free at
-/// once for a newcomer that is told so from the count (Linux, macOS), and
-/// within the 250 ms the linger still reads what the client sends
-/// (Windows); elsewhere the linger waits for the client's end, and a
-/// newcomer is refused meanwhile.
+/// nothing once the client has the server's end, so the place is free for
+/// a newcomer: at once where the newcomer is told so from the count (Linux,
+/// macOS), from the linger's next look at it on Windows; elsewhere the
+/// linger waits for the client's end, and a newcomer is refused meanwhile.
 #[test]
 fn a_lingering_connection_gives_no_newcomer_its_place() {
     let (p, addr, _dir) = start_both(
@@ -2754,8 +2753,8 @@ fn a_client_that_ends_its_side_after_taking_its_response_frees_its_place_at_once
 /// the server's FIN for tens of milliseconds: that FIN holds no place.
 /// Where a newcomer at the cap is not told from the kernel's count that the
 /// last client has taken everything (other than Linux and macOS), it is
-/// refused until the linger frees the place: up to 250 ms after its next
-/// look at the count, for which it still reads what the client sends.
+/// refused until the linger's next look at the count, up to 50 ms on, and
+/// takes the place from then.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_client_that_takes_a_closed_response_frees_its_place_at_once() {
