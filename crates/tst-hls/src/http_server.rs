@@ -2661,6 +2661,36 @@ mod tests {
         });
     }
 
+    /// A connection whose socket is closed is not asked whether its client
+    /// has taken every byte, whatever its linger had said: the descriptor
+    /// is no longer its own, and its task frees its place as it ends.
+    #[test]
+    fn a_closed_connection_is_not_asked_for_a_place_to_free() {
+        let source = Source::of("192.0.2.1".parse().unwrap());
+        on_a_runtime(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (sock, _) = listener.accept().await.unwrap();
+            let places = Arc::new(Semaphore::new(1));
+            let mut held = Held::default();
+            let activity = Arc::new(Activity::new(&sock, &CancellationToken::new()));
+            // Ended, and read on: its linger had found every byte taken.
+            activity.ended.store(true, Ordering::Relaxed);
+            activity.read_on.store(true, Ordering::Relaxed);
+            activity.closed.store(true, Ordering::Relaxed);
+            let holder = held.join(Arc::clone(&activity), source, admit(&places));
+            assert!(!held.free_taken());
+            assert_eq!(places.available_permits(), 0);
+            assert_eq!(held.places_of(source), 1);
+            assert!(!holder.activity.evict.is_cancelled());
+            // Only that it is closed kept its place: open, it gives it up.
+            activity.closed.store(false, Ordering::Relaxed);
+            assert!(held.free_taken());
+            assert_eq!(places.available_permits(), 1);
+            assert!(holder.activity.evict.is_cancelled());
+        });
+    }
+
     /// An accepted connection and its client, whose receive buffer is
     /// `client_buffer` when given.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3700,6 +3730,8 @@ mod tests {
     fn a_client_that_keeps_its_side_open_is_closed_a_read_on_after_it_has_taken_every_byte() {
         for windows in [false, true] {
             on_a_paused_runtime(async {
+                // The figure the documentation gives.
+                assert_eq!(LINGER_READ_ON, Duration::from_millis(250));
                 let (mut guard, client) = lingering_guard().await;
                 let began = Instant::now();
                 guard.linger_on(windows, |_| Some(0)).await;
@@ -3715,6 +3747,100 @@ mod tests {
                 drop(guard);
                 assert_eq!(read_to_the_end(client), (16 * 1024, false));
             });
+        }
+    }
+
+    /// The reading on is counted from when the client has taken every byte,
+    /// however long that took.
+    #[test]
+    fn the_read_on_is_counted_from_when_the_client_has_taken_every_byte() {
+        use std::cell::Cell;
+        const TAKES: Duration = Duration::from_millis(500);
+        const _: () = assert!(TAKES.as_millis() > LINGER_READ_ON.as_millis());
+        for windows in [false, true] {
+            on_a_paused_runtime(async {
+                let (mut guard, _client) = lingering_guard().await;
+                let began = Instant::now();
+                let taken_at = Cell::new(None::<Instant>);
+                let count = |_: &TcpStream| {
+                    if began.elapsed() < TAKES {
+                        return Some(16 * 1024);
+                    }
+                    taken_at.set(taken_at.get().or_else(|| Some(Instant::now())));
+                    Some(0)
+                };
+                guard.linger_on(windows, count).await;
+                let took = taken_at
+                    .get()
+                    .expect("the row's precondition is not met: the count never read 0")
+                    .elapsed();
+                assert!(
+                    took >= LINGER_READ_ON && took < LINGER_READ_ON + Duration::from_millis(10),
+                    "windows={windows}: the linger ended {took:?} after the count read 0"
+                );
+                assert!(matches!(guard.ending(), Ending::Close));
+            });
+        }
+    }
+
+    /// How a linger with a `write_timeout` shorter than `LINGER_READ_ON`
+    /// and a rate no client meets ends, on a paused clock, with `count`
+    /// told whether the linger reads on yet: after how long, the write
+    /// timeouts counted, and whether with a close.
+    fn read_on_under_a_short_write_timeout(
+        windows: bool,
+        count: impl Fn(bool) -> Option<usize>,
+    ) -> (Duration, u64, bool) {
+        const SHORT: Duration = Duration::from_millis(100);
+        const _: () = assert!(SHORT.as_millis() < LINGER_READ_ON.as_millis());
+        on_a_paused_runtime(async {
+            let (mut guard, _client) = lingering_guard().await;
+            guard.write_timeout = SHORT;
+            guard.min_send_rate = 1 << 30;
+            let activity = Arc::clone(&guard.activity);
+            let began = Instant::now();
+            let count = |_: &TcpStream| count(activity.read_on.load(Ordering::Relaxed));
+            guard.linger_on(windows, count).await;
+            let took = began.elapsed();
+            (
+                took,
+                guard.counters.write_timeouts.load(Ordering::Relaxed),
+                matches!(guard.ending(), Ending::Close),
+            )
+        })
+    }
+
+    /// `write_timeout` judges a client that takes nothing: one that has
+    /// taken every byte is read for the whole of `LINGER_READ_ON` and
+    /// closed, also under a `write_timeout` shorter than that.
+    #[test]
+    fn a_write_timeout_shorter_than_the_read_on_does_not_end_it() {
+        for windows in [false, true] {
+            let (took, write_timeouts, closes) =
+                read_on_under_a_short_write_timeout(windows, |_| Some(0));
+            assert!(
+                took >= LINGER_READ_ON && took < LINGER_READ_ON + Duration::from_millis(10),
+                "windows={windows}: the linger ended after {took:?}"
+            );
+            assert_eq!((write_timeouts, closes), (0, true), "windows={windows}");
+        }
+    }
+
+    /// Once the client has taken every byte, the kernel's count is not
+    /// asked again and no rate is judged: a count that reads more later,
+    /// over a whole rate window, ends nothing.
+    #[test]
+    fn a_count_that_reads_more_once_every_byte_was_taken_is_not_judged() {
+        for windows in [false, true] {
+            let (took, write_timeouts, closes) =
+                read_on_under_a_short_write_timeout(windows, |reads_on| {
+                    Some(if reads_on { 16 * 1024 } else { 0 })
+                });
+            assert!(
+                took >= LINGER_READ_ON && took < LINGER_READ_ON + Duration::from_millis(10),
+                "windows={windows}: the linger ended after {took:?}"
+            );
+            assert_eq!((write_timeouts, closes), (0, true), "windows={windows}");
         }
     }
 
@@ -3752,19 +3878,17 @@ mod tests {
 
     /// What a lingering client sends is held to `LINGER_DISCARD_CAP` over
     /// the whole linger: the bytes discarded before it had taken every byte
-    /// count on.
+    /// count on. The cap to the byte is within it: the linger reads on and
+    /// closes; one byte more is a reset.
     #[test]
     fn the_discard_cap_counts_on_once_the_client_has_taken_every_byte() {
         use std::io::Write;
-        // Within the cap each, over it together.
-        const PART: usize = 40 * 1024;
-        const _: () = assert!(PART <= LINGER_DISCARD_CAP && 2 * PART > LINGER_DISCARD_CAP);
-        for windows in [false, true] {
+        for (windows, later) in cap_edges() {
             on_a_runtime(async {
                 let (mut guard, mut client) = lingering_guard().await;
-                client.write_all(&vec![b'x'; PART]).unwrap();
+                client.write_all(&vec![b'x'; SENT_FIRST]).unwrap();
                 until("the client's bytes have arrived", || {
-                    unread(guard.sock()) != Unread::Nothing
+                    unread(guard.sock()) == Unread::Bytes(SENT_FIRST)
                 });
                 let client = std::cell::RefCell::new(client);
                 let sent_again = std::cell::Cell::new(false);
@@ -3773,12 +3897,15 @@ mod tests {
                         return Some(0);
                     }
                     // The kernel holds bytes until the linger has discarded
-                    // what the client sent first; then the client sends as
-                    // much again and has taken every byte.
+                    // what the client sent first; then the client sends
+                    // more and has taken every byte.
                     if unread(sock) != Unread::Nothing {
                         return Some(16 * 1024);
                     }
-                    client.borrow_mut().write_all(&vec![b'x'; PART]).unwrap();
+                    client.borrow_mut().write_all(&vec![b'x'; later]).unwrap();
+                    until("the client's later bytes have arrived", || {
+                        unread(sock) == Unread::Bytes(later)
+                    });
                     sent_again.set(true);
                     Some(0)
                 };
@@ -3790,13 +3917,44 @@ mod tests {
                     "the row's precondition is not met: the client sent nothing once the \
                      linger had discarded its first bytes"
                 );
-                assert!(
-                    guard.reset,
-                    "windows={windows}: {PART} bytes twice are within the cap"
-                );
-                assert!(matches!(guard.ending(), Ending::Reset));
+                assert_held_to_the_cap(&mut guard, windows, later);
             });
         }
+    }
+
+    /// What a client sends first in the discard-cap tests: within
+    /// `LINGER_DISCARD_CAP`, as is what it sends later, alone.
+    const SENT_FIRST: usize = 40 * 1024;
+
+    /// What the client sends later: with [`SENT_FIRST`] the cap to the
+    /// byte, then one byte more, each in the form for the other systems and
+    /// in the form for Windows.
+    fn cap_edges() -> [(bool, usize); 4] {
+        const FILLS: usize = LINGER_DISCARD_CAP - SENT_FIRST;
+        [
+            (false, FILLS),
+            (false, FILLS + 1),
+            (true, FILLS),
+            (true, FILLS + 1),
+        ]
+    }
+
+    /// The end of a linger that has discarded [`SENT_FIRST`] bytes and then
+    /// `later`: within the cap a close with nothing left unread, over it a
+    /// reset.
+    fn assert_held_to_the_cap(guard: &mut StallGuard, windows: bool, later: usize) {
+        let over = SENT_FIRST + later > LINGER_DISCARD_CAP;
+        let seen = (
+            guard.reset,
+            matches!(guard.ending(), Ending::Reset),
+            !over && unread(guard.sock()) != Unread::Nothing,
+        );
+        assert_eq!(
+            seen,
+            (over, over, false),
+            "windows={windows}: {SENT_FIRST} bytes, then {later}, at a cap of \
+             {LINGER_DISCARD_CAP}: the linger's reset, the ending a reset, bytes left unread"
+        );
     }
 
     /// While a connection whose client has taken every byte is still read,
@@ -3871,20 +4029,17 @@ mod tests {
     }
 
     /// What is read before the close for a newcomer counts under
-    /// `LINGER_DISCARD_CAP` with what the linger has discarded: over it,
-    /// the connection is reset.
+    /// `LINGER_DISCARD_CAP` with what the linger has discarded: the cap
+    /// to the byte is within it, one byte more is a reset.
     #[test]
     fn what_is_read_before_the_close_for_a_newcomer_is_held_to_the_discard_cap() {
         use std::io::Write;
-        // Within the cap each, over it together.
-        const PART: usize = 40 * 1024;
-        const _: () = assert!(PART <= LINGER_DISCARD_CAP && 2 * PART > LINGER_DISCARD_CAP);
-        for windows in [false, true] {
+        for (windows, later) in cap_edges() {
             on_a_runtime(async {
                 let (mut guard, mut client) = lingering_guard().await;
-                client.write_all(&vec![b'x'; PART]).unwrap();
+                client.write_all(&vec![b'x'; SENT_FIRST]).unwrap();
                 until("the client's bytes have arrived", || {
-                    unread(guard.sock()) != Unread::Nothing
+                    unread(guard.sock()) == Unread::Bytes(SENT_FIRST)
                 });
                 let client = std::cell::RefCell::new(client);
                 let newcomer = guard.activity.evict.clone();
@@ -3893,15 +4048,15 @@ mod tests {
                         return Some(0);
                     }
                     // The kernel holds bytes until the linger has discarded
-                    // what the client sent first; then the client sends as
-                    // much again, and a newcomer takes the place while
-                    // those bytes wait.
+                    // what the client sent first; then the client sends
+                    // more, and a newcomer takes the place while those
+                    // bytes wait.
                     if unread(sock) != Unread::Nothing {
                         return Some(16 * 1024);
                     }
-                    client.borrow_mut().write_all(&vec![b'x'; PART]).unwrap();
+                    client.borrow_mut().write_all(&vec![b'x'; later]).unwrap();
                     until("the client's later bytes have arrived", || {
-                        unread(sock) == Unread::Bytes(PART)
+                        unread(sock) == Unread::Bytes(later)
                     });
                     newcomer.cancel();
                     Some(0)
@@ -3914,11 +4069,7 @@ mod tests {
                     "the row's precondition is not met: no newcomer came once the linger had \
                      discarded the client's first bytes"
                 );
-                assert!(
-                    guard.reset,
-                    "windows={windows}: {PART} bytes twice are within the cap"
-                );
-                assert!(matches!(guard.ending(), Ending::Reset));
+                assert_held_to_the_cap(&mut guard, windows, later);
             });
         }
     }
@@ -3968,23 +4119,20 @@ mod tests {
     }
 
     /// What a late server reads before that close counts under
-    /// `LINGER_DISCARD_CAP` with what the linger has discarded: over it,
-    /// the connection is reset.
+    /// `LINGER_DISCARD_CAP` with what the linger has discarded: the cap
+    /// to the byte is within it, one byte more is a reset.
     #[test]
     fn what_a_late_server_reads_before_the_close_is_held_to_the_discard_cap() {
         use std::io::Write;
-        // Within the cap each, over it together.
-        const PART: usize = 40 * 1024;
-        const _: () = assert!(PART <= LINGER_DISCARD_CAP && 2 * PART > LINGER_DISCARD_CAP);
-        for windows in [false, true] {
+        for (windows, later) in cap_edges() {
             on_a_paused_runtime(async {
                 let (mut guard, mut client) = lingering_guard().await;
                 let server = socket2::SockRef::from(&*guard.sock()).try_clone().unwrap();
                 let late = async move {
                     tokio::time::sleep(LINGER_READ_ON / 5).await;
-                    client.write_all(&vec![b'x'; PART]).unwrap();
+                    client.write_all(&vec![b'x'; SENT_FIRST]).unwrap();
                     until("the client's bytes have arrived", || {
-                        unread_on(&server) == Unread::Bytes(PART)
+                        unread_on(&server) == Unread::Bytes(SENT_FIRST)
                     });
                     // The linger discards them: the clock stands still
                     // while this task takes its turns.
@@ -3997,26 +4145,23 @@ mod tests {
                         );
                         tokio::task::yield_now().await;
                     }
-                    client.write_all(&vec![b'x'; PART]).unwrap();
+                    client.write_all(&vec![b'x'; later]).unwrap();
                     until("the client's later bytes have arrived", || {
-                        unread_on(&server) == Unread::Bytes(PART)
+                        unread_on(&server) == Unread::Bytes(later)
                     });
                     // The time passes with no turn of the server's thread.
                     tokio::time::advance(LINGER_READ_ON).await;
                     client
                 };
                 let began = Instant::now();
-                tokio::join!(guard.linger_on(windows, |_| Some(0)), late);
+                // The client stays open: its close would reset the server.
+                let (_, _client) = tokio::join!(guard.linger_on(windows, |_| Some(0)), late);
                 assert!(
                     began.elapsed() >= LINGER_READ_ON,
                     "the row's precondition is not met: the linger ended after {:?}",
                     began.elapsed()
                 );
-                assert!(
-                    guard.reset,
-                    "windows={windows}: {PART} bytes twice are within the cap"
-                );
-                assert!(matches!(guard.ending(), Ending::Reset));
+                assert_held_to_the_cap(&mut guard, windows, later);
             });
         }
     }
