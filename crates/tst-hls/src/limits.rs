@@ -20,7 +20,12 @@ use std::time::Duration;
 /// 431, or once the client has ended its side), the connection keeps its
 /// place while the kernel still holds bytes the client has not taken: the
 /// server shuts its side, reads on and discards what the client still sends,
-/// and frees the place once the client has taken every byte, or resets the
+/// and closes the connection, which frees the place, once the client has
+/// taken every byte. That close comes at once when the client has ended its
+/// side; otherwise the server reads on for up to 250 ms more, since a close
+/// with bytes from the client unread is a reset (a newcomer at the cap takes
+/// such a place at once on Linux and macOS; a client still sending when the
+/// connection is closed can be reset by the close). It resets the
 /// connection when the client takes nothing for `write_timeout` or less than
 /// `min_send_rate` over one, sends more than 64 KiB, the network reports the
 /// connection gone, or the server stops, or, at the cap, once the client has
