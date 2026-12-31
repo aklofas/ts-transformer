@@ -1508,7 +1508,21 @@ async fn linger_until(
         tokio::select! {
             biased;
             // The server's stop fires it too.
-            _ = activity.evict.cancelled() => return LingerEnd::Stopped,
+            _ = activity.evict.cancelled() => {
+                // A close follows when a newcomer has the place, and a
+                // close with input unread is a reset: what has arrived is
+                // read first, without a wait. The socket itself is asked:
+                // the runtime may not have heard of the bytes yet.
+                use std::io::Read as _;
+                let raw = socket2::SockRef::from(sock);
+                while let Ok(n @ 1..) = (&*raw).read(&mut buf) {
+                    discarded += n;
+                    if discarded > LINGER_DISCARD_CAP {
+                        return LingerEnd::Flooded;
+                    }
+                }
+                return LingerEnd::Stopped;
+            }
             r = sock.readable(), if !client_ended => {
                 if r.is_err() {
                     return LingerEnd::Gone;
@@ -3716,6 +3730,94 @@ mod tests {
                     Ending::Close => assert!(!stop, "windows={windows}: the stop closed it"),
                     Ending::Linger(_) => unreachable!("it lingers already"),
                 }
+            });
+        }
+    }
+
+    /// A newcomer that takes the place ends the linger at once, and a close
+    /// follows: what the client has sent by then is read first, without a
+    /// wait, or the close would be a reset.
+    #[test]
+    fn what_a_client_has_sent_is_read_before_the_close_for_a_newcomer() {
+        use std::io::Write;
+        const SENT: usize = 16 * 1024;
+        let seen = [false, true].map(|windows| {
+            on_a_runtime(async {
+                let (mut guard, mut client) = lingering_guard().await;
+                // As after the linger's last read: the runtime knows of
+                // nothing to read, and hears of nothing before the newcomer.
+                let nothing = guard.sock().try_read(&mut [0u8; 1]).map_err(|e| e.kind());
+                assert_eq!(nothing, Err(io::ErrorKind::WouldBlock));
+                client.write_all(&[b'x'; SENT]).unwrap();
+                until("the client's bytes have arrived", || {
+                    unread(guard.sock()) != Unread::Nothing
+                });
+                guard.activity.evict.cancel();
+                guard.linger_on(windows, |_| Some(0)).await;
+                let left = unread(guard.sock());
+                let closes = matches!(guard.ending(), Ending::Close);
+                drop(guard);
+                (left, closes, read_to_the_end(client))
+            })
+        });
+        // Nothing of the client's left unread; every byte, then a close.
+        let whole = || (Unread::Nothing, true, (16 * 1024, false));
+        assert_eq!(
+            seen,
+            [whole(), whole()],
+            "in the form for the other systems, then in the form for Windows"
+        );
+    }
+
+    /// What is read before the close for a newcomer counts under
+    /// `LINGER_DISCARD_CAP` with what the linger has discarded: over it,
+    /// the connection is reset.
+    #[test]
+    fn what_is_read_before_the_close_for_a_newcomer_is_held_to_the_discard_cap() {
+        use std::io::Write;
+        // Within the cap each, over it together.
+        const PART: usize = 40 * 1024;
+        const _: () = assert!(PART <= LINGER_DISCARD_CAP && 2 * PART > LINGER_DISCARD_CAP);
+        for windows in [false, true] {
+            on_a_runtime(async {
+                let (mut guard, mut client) = lingering_guard().await;
+                client.write_all(&vec![b'x'; PART]).unwrap();
+                until("the client's bytes have arrived", || {
+                    unread(guard.sock()) != Unread::Nothing
+                });
+                let client = std::cell::RefCell::new(client);
+                let newcomer = guard.activity.evict.clone();
+                let count = |sock: &TcpStream| {
+                    if newcomer.is_cancelled() {
+                        return Some(0);
+                    }
+                    // The kernel holds bytes until the linger has discarded
+                    // what the client sent first; then the client sends as
+                    // much again, and a newcomer takes the place while
+                    // those bytes wait.
+                    if unread(sock) != Unread::Nothing {
+                        return Some(16 * 1024);
+                    }
+                    client.borrow_mut().write_all(&vec![b'x'; PART]).unwrap();
+                    until("the client's later bytes have arrived", || {
+                        unread(sock) == Unread::Bytes(PART)
+                    });
+                    newcomer.cancel();
+                    Some(0)
+                };
+                tokio::time::timeout(Duration::from_secs(5), guard.linger_on(windows, count))
+                    .await
+                    .expect("the linger ends");
+                assert!(
+                    newcomer.is_cancelled(),
+                    "the row's precondition is not met: no newcomer came once the linger had \
+                     discarded the client's first bytes"
+                );
+                assert!(
+                    guard.reset,
+                    "windows={windows}: {PART} bytes twice are within the cap"
+                );
+                assert!(matches!(guard.ending(), Ending::Reset));
             });
         }
     }
