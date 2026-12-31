@@ -2081,7 +2081,7 @@ mod tls {
                 sleep_until(began, pace.resume);
                 timeline.resumed = Some(Instant::now());
                 let mut next = Instant::now();
-                let end = loop {
+                let end = 'reads: loop {
                     if stopped.load(Ordering::Acquire) {
                         break Err("stopped".to_string());
                     }
@@ -2096,7 +2096,11 @@ mod tls {
                         conn.writer()
                             .write_all(&[0x5A; 64])
                             .expect("a record of plaintext");
-                        while conn.wants_write() && conn.write_tls(&mut s).is_ok() {}
+                        while conn.wants_write() {
+                            if let Err(e) = conn.write_tls(&mut s) {
+                                break 'reads Err(format!("the record's write: {e}"));
+                            }
+                        }
                         timeline.wrote = Some(Instant::now());
                     }
                     if let Some(end) = take(&mut conn, &mut s, &mut buf, &mut got, &mut timeline) {

@@ -755,7 +755,11 @@ mod tls {
             tst_tcp::tls::accept_tls(s, addr, &TcpConfig::default(), Arc::clone(&certs.server))
                 .expect("accept_tls");
         let data = numbered(BUNDLE * 8000);
-        let sent = send_retrying(&mut t, &data, BUNDLE, None);
+        // The first bundle drives the handshake, and a client slow to answer
+        // it is a `Backpressure` too: only the sends after it are counted.
+        let (first, rest) = data.split_at(BUNDLE);
+        send_retrying(&mut t, first, BUNDLE, None);
+        let sent = send_retrying(&mut t, rest, BUNDLE, None);
         Transport::close(&mut t);
         let (got, end) = client.join().expect("the client's reads ended");
         sent.waits.check("tcps:// server sends to a stalled client");
