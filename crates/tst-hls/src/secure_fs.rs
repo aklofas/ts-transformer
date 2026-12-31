@@ -316,7 +316,13 @@ mod tests {
             .read_to_end(&mut got)
             .unwrap();
         assert_eq!(got, b"secret");
-        assert!(od.open_read("../x").is_err());
+        // A file that is there, one step above the directory.
+        let outside = format!("secure-fs-{}-outside", std::process::id());
+        let path = std::env::temp_dir().join(&outside);
+        std::fs::write(&path, b"secret").unwrap();
+        let refused = od.open_read(&format!("../{outside}")).is_err();
+        let _ = std::fs::remove_file(&path);
+        assert!(refused);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
