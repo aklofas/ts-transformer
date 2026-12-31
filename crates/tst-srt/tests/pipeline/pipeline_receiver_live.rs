@@ -136,6 +136,7 @@ fn end_to_end_sender_to_receiver() {
         .latency(Duration::from_millis(120))
         .connect(format!("127.0.0.1:{port}"))
         .expect("connect");
+    accept.wait_accepted(|| socket.state());
 
     // Two-stream PMT: H.264 video on PID 0x100, async KLV on PID 0x101.
     // `add_klv(.., PrivateData, false)` matches the demuxer's async-KLV

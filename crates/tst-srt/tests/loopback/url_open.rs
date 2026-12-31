@@ -273,6 +273,7 @@ fn srt_cancel_handle_wakes_a_parked_recv_and_survives_close() {
 
     let url = SrtUrl::parse(&format!("srt://127.0.0.1:{port}")).expect("parse");
     let mut t = url.connect().expect("connect");
+    accept.wait_accepted(|| t.is_alive());
     let cancel = t.srt_cancel_handle();
     assert!(!cancel.is_cancelled());
 

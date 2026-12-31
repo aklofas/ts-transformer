@@ -213,6 +213,7 @@ impl Loopback {
 /// Every caller joins AFTER its own `connect` returned, so a healthy accept
 /// is already queued and completes in milliseconds; 10 s absorbs a loaded
 /// 2-vCPU runner and still sits under nextest's 20 s network-group kill.
+/// [`AcceptHandle::wait_accepted`] has the same bound.
 pub const ACCEPT_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Handle to the accept thread spawned by [`Loopback::spawn_accept`].
@@ -222,7 +223,11 @@ pub const ACCEPT_DEADLINE: Duration = Duration::from_secs(10);
 /// connection that breaks while still queued on the listener's accept
 /// queue; a test that closes its caller socket right after `connect`
 /// returns can lose that race when the accept thread is descheduled across
-/// the window (a loaded 2-vCPU CI runner). Nothing else ever connects and
+/// the window (a loaded 2-vCPU CI runner). So a test that closes or cancels
+/// its caller before it joins calls [`wait_accepted`](Self::wait_accepted)
+/// in between: a connection that is held open cannot be pruned.
+///
+/// If the accept stays parked all the same, nothing else ever connects and
 /// the listener is owned by the parked thread, so without help the test
 /// hangs to nextest's kill. Two guards, both driven by the listener's pre-obtained cancel
 /// handle (`cancel()` closes the listening socket, which wakes a parked
@@ -258,6 +263,37 @@ impl<R: Send + 'static> AcceptHandle<R> {
         wait_for_ready(&self.ready);
     }
 
+    /// Block until the accept has returned; called right after the caller
+    /// connected, by a test that closes or cancels its caller before
+    /// [`join`](Self::join). An accept that failed is `join`'s to report.
+    /// Panics after [`ACCEPT_DEADLINE`] with what `caller` says of the
+    /// caller's side (its state, or whether it is alive).
+    pub fn wait_accepted<S: std::fmt::Debug>(&self, caller: impl FnOnce() -> S) {
+        self.wait_accepted_within(ACCEPT_DEADLINE, caller);
+    }
+
+    /// [`wait_accepted`](Self::wait_accepted) with a caller-chosen deadline,
+    /// for the test that pins its failure.
+    pub fn wait_accepted_within<S: std::fmt::Debug>(
+        &self,
+        within: Duration,
+        caller: impl FnOnce() -> S,
+    ) {
+        let connected = Instant::now();
+        while !self.accepted.load(Ordering::SeqCst) {
+            assert!(
+                connected.elapsed() < within,
+                "AcceptHandle::wait_accepted: the caller connected {:?} ago and accept() has \
+                 still not returned; the caller's side now: {:?}. A side that is down: libsrt \
+                 pruned the broken connection from the accept queue. One that is up: the \
+                 listener never handed the connection out",
+                connected.elapsed(),
+                caller()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Consume the handle and return the closure's value. Panics if the
     /// accept failed, if the listener thread panicked, or if the accept
     /// is still parked after [`ACCEPT_DEADLINE`] (see the type docs).
@@ -281,12 +317,12 @@ impl<R: Send + 'static> AcceptHandle<R> {
                     Ok(Ok(value)) => return value,
                     Ok(Err(e)) => panic!(
                         "AcceptHandle::join: accept() still parked after \
-                         {accept_deadline:?} with no connection to dequeue — \
-                         the libsrt accept-queue prune class (GC erased a \
-                         broken queued connection). The caller's \
-                         connect either never happened or its socket closed \
-                         before the peer thread got scheduled. Woken by the \
-                         cancel with: {e}"
+                         {accept_deadline:?} with no connection to dequeue, \
+                         and the test recorded none (`wait_accepted`). \
+                         Either no caller connected, or the test closed its \
+                         caller without `wait_accepted` and libsrt pruned \
+                         the broken connection from the accept queue. Woken \
+                         by the cancel with: {e}"
                     ),
                     Err(_) => panic!(
                         "listener thread panicked while its accept() was \
