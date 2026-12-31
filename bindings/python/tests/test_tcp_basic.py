@@ -687,28 +687,30 @@ def test_tcp_tls_path_with_url_char_raises_invalid_config() -> None:
 
 def test_tcp_tls_caller_rejects_untrusted_cert() -> None:
     """Without ?ca=, the self-signed listener cert fails native-root
-    verification: the caller raises TcpError (TLS handshake / IO — never a
-    silent success), proving certificate verification is actually on."""
+    verification: build() raises TcpError(TLS) naming the certificate,
+    proving certificate verification is actually on."""
     cert, key = _tls_fixture_paths()
     listener = tcp.Listener.builder().bind("127.0.0.1:0").tls(cert, key).build()
     port = listener.local_port()
 
     def server_thread() -> None:
-        # The accept fails or the connection drops mid-handshake; both fine.
+        # The receive drives the server's half of the handshake; the caller's
+        # refusal ends it.
+        peer = listener.accept_blocking()
         try:
-            peer = listener.accept_blocking()
-            peer.close()
+            peer.recv(bytearray(16))
         except TcpError:
             pass
+        finally:
+            peer.close()
 
     t = threading.Thread(target=server_thread, daemon=True)
     t.start()
 
     with pytest.raises(TcpError) as excinfo:
-        caller = tcp.Transport.builder().url(f"tcps://127.0.0.1:{port}").build()
-        # Some TLS stacks only surface the handshake failure at first I/O.
-        caller.send(_PAYLOAD)
-    assert excinfo.value.kind != TcpErrorKind.TLS_DISABLED
+        tcp.Transport.builder().url(f"tcps://127.0.0.1:{port}").build()
+    assert excinfo.value.kind == TcpErrorKind.TLS
+    assert "invalid peer certificate" in str(excinfo.value)
     listener.close()
     t.join(timeout=10.0)
 
