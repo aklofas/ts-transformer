@@ -552,19 +552,20 @@ A close with bytes from the client unread, or with more of them on their way,
 is a reset, and a reset can cost the client bytes it has received and not yet
 read. So a client that keeps its side open holds its place for up to 250 ms
 more, unless a newcomer at the cap takes it, which closes the connection at
-once, what the client has sent by then read first. On Linux and macOS a
-newcomer takes the place as soon as the client has taken every byte; on
-Windows once the server's look at its count, every 50 ms, has found that, and
-a newcomer that comes before it is refused. A client still sending when the
-250 ms have passed, or when a newcomer takes its place, can be reset by that
-close. On Windows the server's side is shut while it reads on, so its stop
-then closes the connection in order: the client has every byte. On
+once. On Linux and macOS a newcomer takes the place as soon as the client has
+taken every byte; on Windows once the server's look at its count, every 50 ms,
+has found that, and a newcomer that comes before it is refused. Before the
+close the server reads what has arrived, without a wait: only a client whose
+bytes arrive after that last read can be reset by the close. On Windows the
+server's side is shut while it reads on, so its stop then closes the
+connection in order: the client has every byte. On
 Windows the count of the bytes the client has not taken comes from the
 system's TCP statistics and has not been verified on a path that loses
 packets: if those count a byte sent again twice, a connection that has had
 many sent again is closed as one whose client has taken every byte, and its
-place freed while the kernel still holds bytes for the client (a client still
-sending at that close loses them to the reset). Where the server cannot
+place freed while the kernel still holds bytes for the client (a client whose
+bytes arrive after the server's last read loses them to the reset). Where the
+server cannot
 count what its kernel holds (other than Linux, macOS and Windows 10, version
 1703 or later), it shuts its side, the client's end of its side ends the wait
 with a close, and the wait ends one `write_timeout` after it began with a
