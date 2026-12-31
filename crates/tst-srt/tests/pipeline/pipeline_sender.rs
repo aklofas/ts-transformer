@@ -34,6 +34,7 @@ fn sender_round_trip_one_frame() {
         .latency(Duration::from_millis(120))
         .connect(format!("127.0.0.1:{port}"))
         .expect("connect");
+    accept.wait_accepted(|| socket.state());
     let transport = SrtTransport::new(socket);
     let sender = MuxSender::new(transport, MuxerConfig::default()).expect("sender");
 

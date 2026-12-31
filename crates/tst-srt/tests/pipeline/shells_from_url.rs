@@ -200,6 +200,7 @@ fn cancel_handle_ends_a_parked_recv_and_records_cancelled() {
     let (mut rx, handles) =
         managed_demux_receiver_from_url(&url, no_reconnect(), DemuxerConfig::default())
             .expect("managed_demux_receiver_from_url");
+    accept.wait_accepted(|| rx.is_alive());
 
     // The parked recv runs on its own thread: a cancel that fails to wake
     // it surfaces as a FAILED test at the watchdog, never a hung one. The

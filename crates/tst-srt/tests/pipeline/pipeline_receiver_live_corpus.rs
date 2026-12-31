@@ -263,6 +263,7 @@ fn run_one(path: &Path) -> RunOutcome {
         .latency(LATENCY)
         .connect(format!("127.0.0.1:{port}"))
         .expect("connect");
+    accept.wait_accepted(|| socket.state());
     let mut sender = Sender::new(SrtTransport::new(socket), SenderConfig::default());
 
     for chunk in payload.chunks(CHUNK) {

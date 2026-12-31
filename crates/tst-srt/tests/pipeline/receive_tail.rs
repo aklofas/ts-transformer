@@ -20,6 +20,8 @@ use tst_srt::{
 };
 use tst_test_helpers::timing::scaled;
 
+use crate::common::AcceptHandle;
+
 /// A read that has not ended by then has hung: the watchdog cancels it.
 const WATCHDOG: Duration = Duration::from_secs(10);
 
@@ -59,13 +61,21 @@ struct Sent {
     dropped: u64,
 }
 
-/// Dial `port` with the sender preset at `latency`, send `count` numbered
-/// messages from `first` on, `spacing` apart, and close right after the
-/// last.
-fn send_and_close(port: u16, latency: Duration, first: u32, count: u32, spacing: Duration) -> Sent {
+/// Dial `port` with the sender preset at `latency`, wait until `receiver`
+/// holds the connection, send `count` numbered messages from `first` on,
+/// `spacing` apart, and close right after the last.
+fn send_and_close<R: Send + 'static>(
+    receiver: &AcceptHandle<R>,
+    port: u16,
+    latency: Duration,
+    first: u32,
+    count: u32,
+    spacing: Duration,
+) -> Sent {
     let mut config = SrtSocketConfig::sender_defaults();
     config.latency = Some(latency);
     let mut socket = SrtSocket::connect_with(&config, ("127.0.0.1", port)).expect("connect");
+    receiver.wait_accepted(|| socket.state());
     let mut sent_at = Vec::with_capacity(count as usize);
     for n in first..first + count {
         if !sent_at.is_empty() {
@@ -217,7 +227,7 @@ fn a_receive_shell_keeps_the_tail_when_the_sender_closes_after_its_last_send() {
         let port = lb.port;
         let receiver = lb.spawn_accept(read_to_the_end);
         receiver.wait_ready();
-        let sent = send_and_close(port, latency, 0, 100, Duration::from_millis(10));
+        let sent = send_and_close(&receiver, port, latency, 0, 100, Duration::from_millis(10));
         let read = receiver.join();
         let what = format!("{latency_ms} ms latency");
         assert_all_in_order(&read, &sent, 0..100, &what);
@@ -257,6 +267,7 @@ fn a_receive_shell_with_nothing_held_reports_the_break_at_once() {
     let mut config = SrtSocketConfig::sender_defaults();
     config.latency = Some(latency);
     let mut socket = SrtSocket::connect_with(&config, relay.addr()).expect("connect");
+    receiver.wait_accepted(|| socket.state());
     let mut sent_at = Vec::new();
     for n in 0..5 {
         socket.send(&numbered(n)).expect("send");
@@ -336,6 +347,7 @@ fn the_drain_waits_for_the_negotiated_latency() {
     let receiver = lb.spawn_accept(read_to_the_end);
     receiver.wait_ready();
     let sent = send_and_close(
+        &receiver,
         port,
         Duration::from_millis(1_000),
         0,
@@ -365,6 +377,7 @@ fn a_receive_timeout_inside_the_drain_answers_backpressure_and_resumes() {
     let receiver = lb.spawn_accept(read_to_the_end);
     receiver.wait_ready();
     let sent = send_and_close(
+        &receiver,
         port,
         Duration::from_millis(1_000),
         1,
@@ -521,7 +534,14 @@ fn a_message_due_as_the_close_arrives_is_handed_out() {
         let port = lb.port;
         let receiver = lb.spawn_accept(read_to_the_end);
         receiver.wait_ready();
-        let sent = send_and_close(port, latency, 0, 1_000, Duration::from_micros(100));
+        let sent = send_and_close(
+            &receiver,
+            port,
+            latency,
+            0,
+            1_000,
+            Duration::from_micros(100),
+        );
         let read = receiver.join();
         let what = format!("close {close} of 10 at 0.1 ms spacing");
         assert_all_in_order(&read, &sent, 0..1_000, &what);
@@ -560,6 +580,7 @@ fn a_short_receive_timeout_in_the_drain_does_not_spin() {
     });
     receiver.wait_ready();
     let sent = send_and_close(
+        &receiver,
         port,
         Duration::from_millis(1_000),
         1,
