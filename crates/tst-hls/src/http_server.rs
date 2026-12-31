@@ -705,6 +705,9 @@ struct Activity {
     ended: AtomicBool,
     /// The connection's socket is closed, or about to be.
     closed: AtomicBool,
+    /// Its linger has found that the client has taken every byte, and
+    /// reads on what the client sends ([`LINGER_READ_ON`]).
+    read_on: AtomicBool,
     /// The connection's socket, open until `closed`.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fd: std::os::fd::RawFd,
@@ -755,6 +758,7 @@ impl Activity {
             unflushed: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            read_on: AtomicBool::new(false),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             fd: std::os::fd::AsRawFd::as_raw_fd(sock),
         }
@@ -837,16 +841,22 @@ impl Activity {
     }
 
     /// Whether the server has ended the connection and its client has
-    /// taken every byte, as its linger counts them ([`all_taken`]: a client
-    /// that keeps its socket open holds back its acknowledgement of the
-    /// server's FIN for tens of milliseconds): all the linger still does is
-    /// read what the client sends, for up to [`LINGER_READ_ON`]. Never
-    /// where the kernel is not asked.
+    /// taken every byte: all its linger still does is read what the client
+    /// sends, for up to [`LINGER_READ_ON`]. On every system the linger says
+    /// so once it reads on. Before its look has found it (it looks every
+    /// [`LINGER_POLL`]), the kernel's count says so where it is asked by
+    /// descriptor (Linux and macOS), counted as the linger counts
+    /// ([`all_taken`]: a client that keeps its socket open holds back its
+    /// acknowledgement of the server's FIN for tens of milliseconds).
     fn ended_and_taken(&self) -> bool {
+        if !self.ended.load(Ordering::Relaxed) || self.closed.load(Ordering::Relaxed) {
+            return false;
+        }
+        if self.read_on.load(Ordering::Relaxed) {
+            return true;
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        return self.ended.load(Ordering::Relaxed)
-            && !self.closed.load(Ordering::Relaxed)
-            && unacknowledged_fd(self.fd).is_some_and(all_taken);
+        return unacknowledged_fd(self.fd).is_some_and(all_taken);
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         false
     }
@@ -1339,10 +1349,9 @@ impl StallGuard {
             write_timeout: self.write_timeout,
             min_send_rate: self.min_send_rate,
         };
-        // The server's stop fires it too.
-        let stop = &self.activity.evict;
         let ended = self.client_ended;
-        match linger_until(sock, windows, count, ended, &mut self.shut, rule, stop).await {
+        let activity = &self.activity;
+        match linger_until(sock, windows, count, ended, &mut self.shut, rule, activity).await {
             LingerEnd::Taken => self.taken = true,
             LingerEnd::Stopped => {}
             LingerEnd::Gone => self.reset = true,
@@ -1443,8 +1452,8 @@ struct Rule {
 
 /// The linger's wait (see [`StallGuard::linger`]) on a socket whose write
 /// side is shut (`shut`; open on Windows until the client has taken every
-/// byte). `stop` ends it: the server's stop, or a newcomer that takes the
-/// connection's place.
+/// byte). The connection's `evict` ends it: the server's stop, or a newcomer
+/// that takes the connection's place.
 async fn linger_until(
     sock: &TcpStream,
     windows: bool,
@@ -1452,7 +1461,7 @@ async fn linger_until(
     mut client_ended: bool,
     shut: &mut bool,
     rule: Rule,
-    stop: &CancellationToken,
+    activity: &Activity,
 ) -> LingerEnd {
     let timeout = rule.write_timeout.min(FAR_FUTURE);
     let mut deadline = tokio::time::Instant::now() + timeout;
@@ -1484,6 +1493,8 @@ async fn linger_until(
                 *shut = true;
             }
             read_on_until = Some(tokio::time::Instant::now() + LINGER_READ_ON);
+            // A newcomer at the cap may take the place from here on.
+            activity.read_on.store(true, Ordering::Relaxed);
         }
         let now = tokio::time::Instant::now();
         let wake = match (read_on_until, held) {
@@ -1496,7 +1507,8 @@ async fn linger_until(
         };
         tokio::select! {
             biased;
-            _ = stop.cancelled() => return LingerEnd::Stopped,
+            // The server's stop fires it too.
+            _ = activity.evict.cancelled() => return LingerEnd::Stopped,
             r = sock.readable(), if !client_ended => {
                 if r.is_err() {
                     return LingerEnd::Gone;
@@ -3704,6 +3716,60 @@ mod tests {
                     Ending::Close => assert!(!stop, "windows={windows}: the stop closed it"),
                     Ending::Linger(_) => unreachable!("it lingers already"),
                 }
+            });
+        }
+    }
+
+    /// A newcomer at the cap takes the place of a connection that is still
+    /// read once its client has taken every byte, on the linger's word: on
+    /// every system, also where the newcomer's own look at the kernel's
+    /// count does not exist, or says otherwise (a count the linger read
+    /// low). Before the linger has said so, that look alone decides.
+    #[test]
+    fn a_newcomer_at_the_cap_takes_the_place_of_a_connection_that_is_still_read() {
+        let source = Source::of("192.0.2.1".parse().unwrap());
+        for windows in [false, true] {
+            on_a_paused_runtime(async {
+                // More than the client's window: the kernel holds the rest
+                // unacknowledged for as long as the client reads nothing.
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let (domain, stream) = (socket2::Domain::IPV4, socket2::Type::STREAM);
+                let client = socket2::Socket::new(domain, stream, None).unwrap();
+                client.set_recv_buffer_size(4096).unwrap();
+                client
+                    .connect(&listener.local_addr().unwrap().into())
+                    .unwrap();
+                let (guard, lingering, _client) =
+                    guard_holding(16 * 1024, listener, client.into()).await;
+                drop(guard);
+                let mut guard = lingering.await.unwrap();
+                let places = Arc::new(Semaphore::new(1));
+                let mut held = Held::default();
+                held.join(Arc::clone(&guard.activity), source, admit(&places));
+                held.free_taken();
+                assert_eq!(
+                    places.available_permits(),
+                    0,
+                    "windows={windows}: the row's precondition is not met: the place was free \
+                     before the linger had said that the client has taken every byte"
+                );
+                let began = Instant::now();
+                let linger = async {
+                    guard.linger_on(windows, |_| Some(0)).await;
+                    began.elapsed()
+                };
+                let newcomer = async {
+                    tokio::time::sleep(LINGER_READ_ON / 2).await;
+                    held.free_taken();
+                    places.available_permits()
+                };
+                let (took, free) = tokio::join!(linger, newcomer);
+                assert_eq!(free, 1, "windows={windows}: the newcomer found no place");
+                assert!(
+                    took >= LINGER_READ_ON / 2 && took < LINGER_READ_ON,
+                    "windows={windows}: the linger ended after {took:?}"
+                );
+                assert!(matches!(guard.ending(), Ending::Close));
             });
         }
     }
