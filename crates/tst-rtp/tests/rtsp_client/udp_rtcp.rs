@@ -218,6 +218,7 @@ fn send_from(from: &str, port: u16, datagram: &[u8]) {
 }
 
 /// `transport`'s RTCP statistics once `done` holds for them.
+#[track_caller]
 fn rtcp_stats_when(transport: &RtpRecvTransport, done: impl Fn(&RtcpStats) -> bool) -> RtcpStats {
     wait_for(scaled(Duration::from_secs(5)), || {
         Some(transport.rtcp_stats()).filter(&done)

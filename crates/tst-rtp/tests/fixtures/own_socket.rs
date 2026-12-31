@@ -18,6 +18,7 @@ type Id = std::os::windows::io::RawSocket;
 /// `f` of the server's side of `client`'s connection, once it is accepted. On
 /// Windows a caller makes sure of that first: a search that finds nothing asks
 /// every handle, and may not end.
+#[track_caller]
 pub fn on_servers_side<T>(client: &TcpStream, f: impl FnOnce(SockRef<'_>) -> T) -> T {
     let id = wait_for(scaled(Duration::from_secs(5)), || servers_side(client));
     with(id, f)

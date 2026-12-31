@@ -2,8 +2,9 @@
 //! the kernel's table (`/proc/self/net/tcp`).
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::net::{SocketAddr, SocketAddrV4, TcpStream};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use socket2::{Domain, Socket, Type};
 
@@ -86,26 +87,77 @@ pub fn queues(port: u16, peer: &TcpStream) -> Option<(usize, usize)> {
 
 /// State, received and not read, sent and not acknowledged.
 fn row(port: u16, reader: SocketAddr) -> Option<(u8, usize, usize)> {
-    let SocketAddr::V4(reader) = reader else {
-        panic!("{reader} is not IPv4")
-    };
-    // The port alone would do for one address, not for two.
-    let address = u32::from_ne_bytes(reader.ip().octets());
-    let reader = format!("{address:08X}:{:04X}", reader.port());
-    let hex = |s: &str| usize::from_str_radix(s, 16).unwrap();
-    let port_of = |a: &str| hex(a.split(':').nth(1).unwrap());
-    let table = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
-    table.lines().skip(1).find_map(|line| {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        let ours = port_of(f[1]) == usize::from(port) && f[2] == reader;
-        // A reset or closed connection may show for a moment as TIME_WAIT
-        // or CLOSE, with nothing held.
-        let (held, unread) = f[4].split_once(':').unwrap();
-        let state = hex(f[3]) as u8;
-        (ours && !matches!(state, 6 | 7)).then(|| (state, hex(unread), hex(held)))
-    })
+    // The port alone would do for one address, not for two. A reset or closed
+    // connection may show for a moment as TIME_WAIT or CLOSE, with nothing
+    // held.
+    tcp_rows(port)
+        .into_iter()
+        .find(|r| SocketAddr::V4(r.peer) == reader && !matches!(r.state, 6 | 7))
+        .map(|r| (r.state, r.unread, r.held))
 }
 
+/// A row of the kernel's table.
+pub struct TcpRow {
+    pub peer: SocketAddrV4,
+    pub state: u8,
+    /// Sent and not acknowledged.
+    pub held: usize,
+    /// Received and not read.
+    pub unread: usize,
+}
+
+/// The longest [`tcp_rows`] of this process, in microseconds.
+static LONGEST_READ: AtomicU64 = AtomicU64::new(0);
+/// The most rows one of them found in the table.
+static MOST_ROWS: AtomicUsize = AtomicUsize::new(0);
+
+/// The rows whose own port is `port`. The table holds every connection of
+/// the network namespace, those in `TIME_WAIT` too: after another process's
+/// flood that is a hundred thousand rows and more, so only the rows of `port`
+/// are split into fields, found by the place of the port in a row of fixed
+/// length (`TMPSZ` in the kernel's `net/ipv4/tcp_ipv4.c`).
+pub fn tcp_rows(port: u16) -> Vec<TcpRow> {
+    const ROW: usize = 150;
+    let began = Instant::now();
+    let table = std::fs::read("/proc/self/net/tcp").unwrap();
+    let port = format!("{port:04X}");
+    let hex = |s: &str| usize::from_str_radix(s, 16).unwrap();
+    let ours = |row: &&[u8]| {
+        // "   0: 0100007F:1F90 0100007F:C350 01 00000000:00000000 …"
+        let colon = row.iter().position(|&b| b == b':');
+        colon.is_some_and(|at| row.get(at + 11..at + 15) == Some(port.as_bytes()))
+    };
+    let rows = table.chunks(ROW).skip(1).filter(ours).map(|row| {
+        let f: Vec<&str> = std::str::from_utf8(row)
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        let (address, peer_port) = f[2].split_once(':').unwrap();
+        let address = u32::from_str_radix(address, 16).unwrap().to_ne_bytes();
+        let (held, unread) = f[4].split_once(':').unwrap();
+        TcpRow {
+            peer: SocketAddrV4::new(address.into(), hex(peer_port) as u16),
+            state: hex(f[3]) as u8,
+            held: hex(held),
+            unread: hex(unread),
+        }
+    });
+    let rows = rows.collect();
+    LONGEST_READ.fetch_max(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+    MOST_ROWS.fetch_max((table.len() / ROW).saturating_sub(1), Ordering::Relaxed);
+    rows
+}
+
+/// What the looks at the table have cost, for a failure message.
+pub fn table_reads() -> String {
+    format!(
+        "the longest look at the kernel's table took {:?}, the most rows in it were {}",
+        Duration::from_micros(LONGEST_READ.load(Ordering::Relaxed)),
+        MOST_ROWS.load(Ordering::Relaxed)
+    )
+}
+
+#[track_caller]
 pub fn until_gone(port: u16, reader: &TcpStream) {
     wait_for(scaled(Duration::from_secs(10)), || {
         kernel(port, reader).is_none().then_some(())

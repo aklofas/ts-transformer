@@ -15,13 +15,13 @@ use tokio::time::Instant as Clock;
 use super::ServerState;
 use super::listener::run_listener;
 use super::socket::tests::Lines;
-#[cfg(target_os = "linux")]
-use super::test_support::START;
 #[cfg(not(target_os = "linux"))]
 use super::test_support::TIMED_OUT;
 use super::test_support::{
     RESET_WITHIN, Rig, WAIT, ask_until_blocked, builder, built, busy, fixtures, paused, started,
 };
+#[cfg(target_os = "linux")]
+use super::test_support::{Rounds, START};
 #[cfg(target_os = "macos")]
 use super::test_support::{unacknowledged, unread};
 #[cfg(target_os = "linux")]
@@ -61,6 +61,7 @@ fn assert_grown(reader: &TcpStream) {
 
 /// `reader`'s connection goes although it sends on, and not before the write
 /// timeout has passed since `began`.
+#[track_caller]
 fn is_reset(
     rig: &Rig,
     port: u16,
@@ -145,20 +146,15 @@ fn a_reader_that_takes_a_little_is_kept() {
     let written = rig.server.interleaved_write_probe();
     let mut stream = Vec::new();
     let began = Instant::now();
-    let mut held = kernel(port, &reader).unwrap().1;
-    let (mut fell, mut longest) = (began, Duration::ZERO);
+    let mut rounds = Rounds::begin(port, &reader);
     while began.elapsed() < Duration::from_secs(15) {
         let mut taken = [0u8; 4096];
         let n = reader.read(&mut taken).unwrap();
         stream.extend_from_slice(&taken[..n]);
         std::thread::sleep(Duration::from_millis(200));
-        let (_, now_held) = kernel(port, &reader).expect("the reader is kept");
-        longest = longest.max(fell.elapsed());
-        if now_held < held {
-            fell = Instant::now();
-        }
-        held = now_held;
+        rounds.look(&rig, port, &reader);
     }
+    let longest = rounds.longest_rest;
     let after = rig.server.interleaved_write_probe();
     println!("written {written:?} then {after:?}; longest time without a fall {longest:?}");
     assert_eq!(
