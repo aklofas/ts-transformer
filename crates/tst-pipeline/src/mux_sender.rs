@@ -2505,112 +2505,8 @@ mod input_consumed_tests {
 mod cancel_tests {
     use super::*;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use tst_core::mpegts::mux::{KlvStreamType, MuxerProgramConfigBuilder, VideoCodec};
+    use tst_core::mpegts::mux::{MuxerProgramConfigBuilder, VideoCodec};
     use tst_core::transport::{Transport, TransportCancel, TransportError};
-
-    /// Mock transport whose send_bytes blocks (parks) until cancel is
-    /// triggered, simulating libsrt's send buffer being full.
-    struct ParkableTransport {
-        cancelled: Arc<AtomicBool>,
-    }
-    struct ParkableCancel {
-        cancelled: Arc<AtomicBool>,
-    }
-    impl TransportCancel for ParkableCancel {
-        fn cancel(&self) {
-            self.cancelled.store(true, Ordering::SeqCst);
-        }
-        fn is_cancelled(&self) -> bool {
-            self.cancelled.load(Ordering::SeqCst)
-        }
-    }
-    impl Transport for ParkableTransport {
-        fn send_bytes(&mut self, _: &[u8]) -> Result<(), TransportError> {
-            // Spin-park until cancelled, then return Broken.
-            for _ in 0..1000 {
-                if self.cancelled.load(Ordering::SeqCst) {
-                    return Err(TransportError::Broken {
-                        msg: "cancelled".into(),
-                        errno_code: None,
-                        cause: BrokenCause::Unspecified,
-                    });
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            Err(TransportError::Broken {
-                msg: "test timeout (cancel never fired)".into(),
-                errno_code: None,
-                cause: BrokenCause::Unspecified,
-            })
-        }
-        fn max_payload(&self) -> usize {
-            1316
-        }
-        fn close(&mut self) {
-            self.cancelled.store(true, Ordering::SeqCst);
-        }
-        fn is_alive(&self) -> bool {
-            !self.cancelled.load(Ordering::SeqCst)
-        }
-        fn cancel_handle(&self) -> Option<std::sync::Arc<dyn TransportCancel + Send + Sync>> {
-            Some(std::sync::Arc::new(ParkableCancel {
-                cancelled: self.cancelled.clone(),
-            }))
-        }
-    }
-
-    /// `close()` from another thread unblocks a sender thread parked
-    /// inside `send_video()`. Without cancel-first, the close call would
-    /// itself block on the inner Mutex held by the parked sender.
-    #[test]
-    fn close_unblocks_parked_sender_thread() {
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let cfg = {
-            let mut prog = MuxerProgramConfigBuilder::new(1, 0x1000);
-            prog.add_video(0x100, VideoCodec::H264);
-            prog.add_klv(0x101, KlvStreamType::PrivateData, false);
-            let mut b = MuxerConfig::builder();
-            b.add_program(prog.build());
-            b.build().unwrap()
-        };
-        let s = Arc::new(
-            MuxSender::new(
-                ParkableTransport {
-                    cancelled: cancelled.clone(),
-                },
-                cfg,
-            )
-            .unwrap(),
-        );
-        let s_send = s.clone();
-
-        let nal = vec![0x00, 0x00, 0x00, 0x01, 0x67, 0xBB];
-        let send_thread =
-            std::thread::spawn(move || s_send.send_video(&nal, Pts90khz::new(0), true));
-
-        // Give the send thread a moment to grab the lock and park.
-        std::thread::sleep(std::time::Duration::from_millis(50));
-
-        // close() must NOT itself block on the inner Mutex; it cancels
-        // first, the parked send returns Broken, then close lock-acquires.
-        let close_start = std::time::Instant::now();
-        s.close();
-        let close_elapsed = close_start.elapsed();
-
-        // Allow generous slack: the send thread sleeps 1ms between
-        // checks, so the parked send returns within ~5ms after cancel.
-        assert!(
-            close_elapsed < std::time::Duration::from_millis(200),
-            "close() blocked for {close_elapsed:?} — should have been near-instant via cancel"
-        );
-
-        let result = send_thread.join().unwrap();
-        assert!(matches!(
-            result,
-            Err(ref err) if err.kind == ShellErrorKind::TransportBroken
-        ));
-    }
 
     /// Transport that panics on every `send_bytes` call. Used to poison
     /// the inner `Mutex<Inner<T>>` by triggering a panic with the lock
@@ -2954,6 +2850,7 @@ mod cancel_tests {
         attempts: usize,    // every `send_bytes` call, refused ones included
         reject_sends: bool, // one-shot Backpressure window to seed pending_bytes
         cancelled: bool,    // set by the cancel handle; sends fail afterwards
+        closes: usize,
     }
     struct TailLossTransport(Arc<std::sync::Mutex<TailLossState>>);
     struct TailLossCancel(Arc<std::sync::Mutex<TailLossState>>);
@@ -2991,13 +2888,29 @@ mod cancel_tests {
         fn is_alive(&self) -> bool {
             !self.0.lock().unwrap().cancelled
         }
-        fn close(&mut self) {}
+        fn close(&mut self) {
+            self.0.lock().unwrap().closes += 1;
+        }
         fn socket_stats(&self) -> Option<tst_core::transport::SocketStats> {
             None
         }
         fn cancel_handle(&self) -> Option<Arc<dyn TransportCancel + Send + Sync>> {
             Some(Arc::new(TailLossCancel(self.0.clone())))
         }
+    }
+
+    /// An access unit whose TS fills one message and part of a second, and
+    /// that TS.
+    fn two_messages() -> (Vec<u8>, Vec<u8>) {
+        let mut au = vec![0x00, 0x00, 0x00, 0x01, 0x65];
+        au.resize(1500, 0x88);
+        let mut muxer = Muxer::new(video_only_config()).unwrap();
+        muxer.push_video(&au, Pts90khz::new(0), true).unwrap();
+        let mut ts = vec![0; 2 * 1316];
+        let n = muxer.pull(&mut ts);
+        assert!(n > 1316 && n < ts.len(), "{n} bytes of TS");
+        ts.truncate(n);
+        (au, ts)
     }
 
     #[test]
@@ -3011,17 +2924,15 @@ mod cancel_tests {
         }));
         let sender = MuxSender::new(TailLossTransport(state.clone()), video_only_config()).unwrap();
         // Seed pending_bytes: transport rejects with Backpressure.
-        let nal = [0x00, 0x00, 0x00, 0x01, 0x67, 0xBB];
-        let _ = sender.send_video(&nal, Pts90khz::new(0), true);
+        let (au, ts) = two_messages();
+        let _ = sender.send_video(&au, Pts90khz::new(0), true);
         state.lock().unwrap().reject_sends = false; // transport healthy again
         sender.finish().expect("drain on the healed transport");
         let s = state.lock().unwrap();
-        let total: usize = s.sent.iter().map(|c| c.len()).sum();
         assert!(
-            total > 0,
-            "pending tail lost: finish() failed to drain before closing"
+            s.sent.concat() == ts,
+            "finish() must drain the whole pending tail, once and in order"
         );
-        assert!(total.is_multiple_of(188));
         // finish() must not cancel — the drain needs the live transport.
         assert!(!s.cancelled);
     }
@@ -3034,14 +2945,14 @@ mod cancel_tests {
     fn into_inner_returns_transport_with_all_bytes() {
         let state = Arc::new(std::sync::Mutex::new(TailLossState::default()));
         let sender = MuxSender::new(TailLossTransport(state.clone()), video_only_config()).unwrap();
-        let nal = [0x00, 0x00, 0x00, 0x01, 0x67, 0xBB];
-        sender.send_video(&nal, Pts90khz::new(0), true).unwrap();
+        let (au, ts) = two_messages();
+        sender.send_video(&au, Pts90khz::new(0), true).unwrap();
         let _t: TailLossTransport = sender.into_inner();
         let s = state.lock().unwrap();
-        let total: usize = s.sent.iter().map(|c| c.len()).sum();
-        assert!(total > 0 && total.is_multiple_of(188));
-        assert!(
-            !s.cancelled,
+        assert!(s.sent.concat() == ts, "every byte once, in order");
+        assert_eq!(
+            (s.cancelled, s.closes),
+            (false, 0),
             "into_inner must not cancel/close the transport"
         );
     }
@@ -3054,20 +2965,13 @@ mod cancel_tests {
             ..Default::default()
         }));
         let sender = MuxSender::new(TailLossTransport(state.clone()), video_only_config()).unwrap();
-        let nal = [0x00, 0x00, 0x00, 0x01, 0x67, 0xBB];
-        let _ = sender.send_video(&nal, Pts90khz::new(0), true); // pending seeded
+        let (au, ts) = two_messages();
+        let _ = sender.send_video(&au, Pts90khz::new(0), true); // pending seeded
         state.lock().unwrap().reject_sends = false;
         let _t = sender.into_inner();
-        assert!(
-            state
-                .lock()
-                .unwrap()
-                .sent
-                .iter()
-                .map(|c| c.len())
-                .sum::<usize>()
-                > 0
-        );
+        let s = state.lock().unwrap();
+        assert!(s.sent.concat() == ts, "the whole tail, once and in order");
+        assert_eq!((s.cancelled, s.closes), (false, 0));
     }
 
     /// A sender that has ended (`finish`, also a failed one, or `close`)

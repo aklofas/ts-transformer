@@ -465,10 +465,15 @@ fn a_mux_sender_close_delivers_what_is_pending() {
 }
 
 /// A `close` finds a send, or a `finish`, of another thread inside the
-/// transport: it wakes it and does not wait for its bound.
+/// transport: it wakes it and does not wait for its bound. The parked call
+/// answers what its transport reports for the wake.
 #[test]
 fn a_mux_sender_close_still_frees_a_call_parked_on_another_thread() {
-    for by_finish in [false, true] {
+    for (by_finish, woken, want) in [
+        (false, TransportError::ExplicitClose, ShellErrorKind::Closed),
+        (true, TransportError::ExplicitClose, ShellErrorKind::Closed),
+        (false, broken("cancelled"), ShellErrorKind::TransportBroken),
+    ] {
         let parked = Arc::new(AtomicBool::new(false));
         let t = Script::new(|| Ok(()));
         let (cancel, flag) = (Arc::clone(&t.cancel), Arc::clone(&parked));
@@ -476,7 +481,7 @@ fn a_mux_sender_close_still_frees_a_call_parked_on_another_thread() {
             at_end: Box::new(move || {
                 flag.store(true, Ordering::SeqCst);
                 wait_for("the wake", || cancel.is_cancelled());
-                Err(TransportError::ExplicitClose)
+                Err(woken.clone())
             }),
             // Without `finish` the parked call is a plain send.
             began: !by_finish,
@@ -501,7 +506,7 @@ fn a_mux_sender_close_still_frees_a_call_parked_on_another_thread() {
         wait_for("the call parked", || parked.load(Ordering::SeqCst));
         m.close();
         let e = other.join().unwrap().unwrap_err();
-        assert_eq!(e.kind, ShellErrorKind::Closed, "by finish {by_finish}");
+        assert_eq!(e.kind, want, "by finish {by_finish}");
         // The close that woke it made no attempt of its own to wait.
         let begins = calls(&log).iter().filter(|c| **c == "begin_end").count();
         assert_eq!(begins, usize::from(by_finish));

@@ -968,11 +968,9 @@ mod tests {
 
         // Second call (empty input to flush pending_bundles only).
         sender.send_ts(&[]).unwrap();
-        // Both bundles must have been delivered: 14 × 188 = 2632.
-        assert_eq!(
-            sink.lock().unwrap().len(),
-            14 * 188,
-            "retry must deliver all retained bundles exactly once"
+        assert!(
+            *sink.lock().unwrap() == input,
+            "retry must deliver all retained bundles exactly once, in order"
         );
     }
 
@@ -995,9 +993,8 @@ mod tests {
 
         // Second flush: drains pending, framing is already empty.
         sender.flush().unwrap();
-        assert_eq!(
-            sink.lock().unwrap().len(),
-            3 * 188,
+        assert!(
+            *sink.lock().unwrap() == input,
             "retry flush must deliver the retained bundle exactly once, no duplication"
         );
     }
@@ -1047,19 +1044,16 @@ mod tests {
         let err = sender2.send_ts(&input).unwrap_err();
         assert_eq!(err.kind, crate::shell_error::ShellErrorKind::Backpressure);
         // Only bundle 0 sent (1316 bytes).
-        assert_eq!(
-            sink2.lock().unwrap().len(),
-            1316,
+        assert!(
+            *sink2.lock().unwrap() == input[..1316],
             "only the first bundle should have been sent before the failure"
         );
 
         // Retry: drain pending (bundles 1 and 2) with empty input.
         sender2.send_ts(&[]).unwrap();
-        // All 3 bundles must be present: 3 × 1316 = 3948.
-        assert_eq!(
-            sink2.lock().unwrap().len(),
-            21 * 188,
-            "after retry, all 3 bundles must be present exactly once"
+        assert!(
+            *sink2.lock().unwrap() == input,
+            "after retry, all 3 bundles must be present exactly once, in order"
         );
     }
 
@@ -1075,15 +1069,18 @@ mod tests {
         let transport = FailFirst::new(2, sink.clone());
         let mut sender = Sender::new(transport, SenderConfig::default());
 
-        let e1 = sender.send_ts(&ts_packets(7)).unwrap_err();
+        let input = ts_packets(21);
+        let bundles: Vec<_> = input.chunks(1316).collect();
+        let e1 = sender.send_ts(bundles[0]).unwrap_err();
         assert_eq!(e1.input_consumed, Some(true));
 
-        let e2 = sender.send_ts(&ts_packets(7)).unwrap_err();
+        let e2 = sender.send_ts(bundles[1]).unwrap_err();
         assert_eq!(e2.input_consumed, Some(false));
 
-        // Healed: drain delivers retained bundle 1 + this call's bundle.
-        sender.send_ts(&ts_packets(7)).unwrap();
-        assert_eq!(sink.lock().unwrap().len() % 188, 0);
+        // Healed: drain delivers retained bundle 0 + this call's bundle; the
+        // unconsumed bundle 1 is the caller's to send again.
+        sender.send_ts(bundles[2]).unwrap();
+        assert!(*sink.lock().unwrap() == [bundles[0], bundles[2]].concat());
     }
 
     /// The `self.closed` early-return tag site: `send_ts` after `close()`
