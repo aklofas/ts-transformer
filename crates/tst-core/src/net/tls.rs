@@ -596,4 +596,18 @@ mod tests {
             assert_eq!(failure(&e), want);
         }
     }
+
+    /// A fault with no text of its own reads as its name: from the parser
+    /// only a block over 256 MiB gives one.
+    #[test]
+    fn a_fault_without_a_text_of_its_own_reads_as_its_name() {
+        let e = pem_error(pem::Error::SectionTooLarge);
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (
+                std::io::ErrorKind::InvalidData,
+                "SectionTooLarge".to_string()
+            )
+        );
+    }
 }
