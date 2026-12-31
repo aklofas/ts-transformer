@@ -25,7 +25,7 @@ conformance = ["std"]
 # PEM loading for the rustls-based transports (`net::tls`): tcps://, hlss://,
 # rtsps://. Implies std. Off by default; the transport crates' own `tls`
 # features turn it on.
-tls = ["std", "dep:rustls", "dep:rustls-pemfile"]
+tls = ["std", "dep:rustls"]
 # The maintainer tool `strip-conformance-parameter-sets` checks the sha256 of
 # every archive it downloads. No library code hashes, so `sha2` comes only
 # with this feature. Off by default.
@@ -60,8 +60,7 @@ portable-atomic = { version = "1", default-features = false, features = ["fallba
 # compiled on the BSD/macOS cfg arm — a Linux-only build check cannot catch
 # its absence (macOS CI does).
 socket2      = { workspace = true, optional = true, features = ["all"] }
-rustls         = { workspace = true, optional = true }
-rustls-pemfile = { version = "2", optional = true }
+rustls       = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest         = { workspace = true }

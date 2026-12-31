@@ -91,7 +91,7 @@ class RtspTlsTest {
     void corruptPemBodyThrowsTlsBeforeAnyIo() {
         // A BEGIN marker with a garbage body exercises the invalid-PEM
         // branch of the roots parser (vs. the zero-certs branch above,
-        // which rustls-pemfile reaches by silently skipping marker-less
+        // which the parser reaches by silently skipping marker-less
         // text). No server involved — fails before any I/O.
         byte[] corrupt = ("-----BEGIN CERTIFICATE-----\n"
             + "!!!! this is not base64 !!!!\n"

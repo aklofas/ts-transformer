@@ -1543,6 +1543,7 @@ The integrator-facing changes at a glance (full detail in the sections below):
 ### Changed — dependencies
 
 - The crates take their `tracing` and `rustls` requirements from the workspace; no resolved feature set changes.
+- tst-core's `tls` feature no longer depends on `rustls-pemfile`, which is unmaintained (RUSTSEC-2025-0134): `net::tls` reads PEM with the parser in `rustls-pki-types`, which rustls already brings in. Certificates, private keys and trust bundles load as before, and every refused input gives the same error and the same text.
 - The FreeRTOS kernel in the embedded reference port is V11.3.3 (was
   V11.3.2). The one kernel change fixes a type confusion in
   `xQueueSelectFromSet` (GHSA-56j9-g43f-8g6v, medium): the queue set

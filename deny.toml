@@ -32,13 +32,6 @@ unmaintained = "workspace"
 # Ignore entries must carry a reason + date, e.g.
 #   { id = "RUSTSEC-YYYY-NNNN", reason = "…", }   # added 2026-MM-DD
 ignore = [
-    # rustls-pemfile 2.2.0 (a direct dependency of tst-core only, behind its
-    # `tls` feature, which loads TLS cert/key PEM files for every TLS-capable
-    # transport). Unmaintained advisory, no CVE — the advisory's own text says
-    # "No safe upgrade is available!". Dropping it means moving tst-core's PEM
-    # loading to rustls-pki-types' PemObject trait, a source change in
-    # tst-core.
-    { id = "RUSTSEC-2025-0134", reason = "unmaintained, no safe upgrade exists (per the advisory); dropping it is a source change in tst-core (the rustls-pki-types::PemObject migration)" },   # added 2026-09-15
     # crypto-bigint 0.5.5 (transitive: str0m 0.24.1 -> dimpl / str0m-proto /
     # str0m-rust-crypto -> ecdsa 0.16 / p256 0.13 -> elliptic-curve 0.13).
     # Timing-variability advisory in constant-time arithmetic; the patched
