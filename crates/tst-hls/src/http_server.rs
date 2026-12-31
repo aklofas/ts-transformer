@@ -1523,6 +1523,10 @@ async fn linger_until(
             (None, None) => deadline,
         };
         tokio::select! {
+            // In this order: a newcomer that has taken the place, or the
+            // server's stop, ends the linger before more of the client's
+            // input is read and before the timer, however fast a client
+            // sends.
             biased;
             // The server's stop fires it too.
             _ = activity.evict.cancelled() => {
