@@ -20,8 +20,8 @@ use tst_rtp::{MountHandle, RtspServer, RtspServerBuilder};
 
 use crate::fixtures::raw_rtsp::{make_muxer_cfg, scaled};
 use crate::fixtures::tcp_reader::{
-    CLOSE_WAIT, ESTABLISHED, connect, connect_from, kernel, kernel_of, play, playing, read_out,
-    until_gone,
+    CLOSE_WAIT, ESTABLISHED, TcpRow, connect, connect_from, kernel, kernel_of, play, playing,
+    read_out, table_reads, tcp_rows, until_gone,
 };
 use crate::fixtures::{push_until_fanout_parks, wait_for};
 
@@ -34,6 +34,10 @@ const LONG: Duration = Duration::from_secs(60);
 const PAST_THE_NOTICE: Duration = Duration::from_secs(3);
 /// What a loaded machine may add to the bound.
 const SLACK: Duration = Duration::from_secs(3);
+
+/// Less than the 20 s after which nextest kills a test: a failure says what
+/// it waited for.
+const FILLED_WITHIN: Duration = Duration::from_secs(15);
 
 struct Rig {
     server: RtspServer,
@@ -81,8 +85,9 @@ impl Rig {
     }
 
     /// Media until every playing reader's socket is full.
+    #[track_caller]
     fn fill(&self) {
-        push_until_fanout_parks(&self.server, scaled(Duration::from_secs(30)), || {
+        push_until_fanout_parks(&self.server, scaled(FILLED_WITHIN), || {
             self.push(8);
         });
     }
@@ -91,6 +96,7 @@ impl Rig {
         self.server.stats().connections_reset_undelivered
     }
 
+    #[track_caller]
     fn until_reset(&self, n: u64) {
         wait_for(scaled(Duration::from_secs(10)), || {
             (self.resets() == n).then_some(())
@@ -99,6 +105,7 @@ impl Rig {
 }
 
 /// The end has begun and the kernel holds bytes for the reader.
+#[track_caller]
 fn until_held(port: u16, reader: &TcpStream) {
     wait_for(scaled(Duration::from_secs(10)), || {
         kernel(port, reader)
@@ -110,6 +117,7 @@ fn until_held(port: u16, reader: &TcpStream) {
 /// Wait until the connection is gone; the time since it was last seen with
 /// the server's side open, or since `began`. Its end came later than that, so
 /// a machine that stalls the test makes this longer and never shorter.
+#[track_caller]
 fn gone_after(port: u16, reader: SocketAddr, began: Instant) -> Duration {
     let mut open = began;
     wait_for(scaled(Duration::from_secs(20)), || {
@@ -361,14 +369,9 @@ fn stop_with_every_place_taken_holds_all_and_cuts_none_early() {
 
 /// How many ended connections the server's side still keeps.
 fn held_count(port: u16) -> usize {
-    let table = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
-    let port = format!(":{port:04X}");
     // FIN_WAIT1 and LAST_ACK: this side has ended and the peer lacks bytes.
-    let held = |l: &&str| {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        f[1].ends_with(&port) && matches!(f[3], "04" | "09")
-    };
-    table.lines().skip(1).filter(held).count()
+    let held = |r: &TcpRow| matches!(r.state, 4 | 9);
+    tcp_rows(port).into_iter().filter(held).count()
 }
 
 /// Run `f` while media is pushed.
@@ -399,6 +402,11 @@ fn with_media<R>(rig: &Rig, f: impl FnOnce() -> R) -> R {
 fn one_source_fills_the_cap_with_its_own_connections_only() {
     const CAP: usize = 8;
     const ENDS: u64 = 40;
+    /// Every look at the kernel's table takes longer the more connections
+    /// other processes have left in it. Less than the 20 s after which
+    /// nextest kills the test.
+    const WHOLE: Duration = Duration::from_secs(15);
+    let began = Instant::now();
     let rig = rig(LONG, |b| {
         b.max_sessions(CAP);
     });
@@ -410,18 +418,31 @@ fn one_source_fills_the_cap_with_its_own_connections_only() {
         until_held(rig.port, r);
     }
     let room = CAP as u64 - 2;
+    let in_time = |n: u64| {
+        assert!(
+            began.elapsed() < scaled(WHOLE),
+            "round {n} of {ENDS} not over {:?} after the start: {} resets, {} held; {}",
+            began.elapsed(),
+            rig.resets(),
+            held_count(rig.port),
+            table_reads()
+        );
+    };
     with_media(&rig, || {
         let mut stalled = Vec::new();
         for n in 1..=ENDS {
+            in_time(n);
             let mut r = connect_from(rig.port, [127, 0, 0, 2], 4096);
             play(&mut r, rig.port);
             wait_for(scaled(Duration::from_secs(10)), || {
+                in_time(n);
                 kernel(rig.port, &r).filter(|k| k.1 > 16 * 1024).map(drop)
             });
             r.shutdown(Shutdown::Write).unwrap();
             rig.until_reset(n.saturating_sub(room));
             stalled.push(r);
             wait_for(scaled(Duration::from_secs(5)), || {
+                in_time(n);
                 (held_count(rig.port) == (2 + n.min(room)) as usize).then_some(())
             });
         }

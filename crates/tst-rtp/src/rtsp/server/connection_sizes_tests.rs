@@ -196,6 +196,7 @@ fn an_rtsps_connection_without_a_session_holds_little_loopback() {
     holds_little(&tcp, peer);
 }
 
+#[track_caller]
 fn until_at_the_start(client: &TcpStream) {
     let mut last = None;
     wait_for(scaled(WAIT), || {

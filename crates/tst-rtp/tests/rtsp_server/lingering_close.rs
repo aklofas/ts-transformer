@@ -212,6 +212,7 @@ fn assert_graceful(what: &str, seen: &Seen, last: &str) {
 }
 
 /// Wait until the server holds no session.
+#[track_caller]
 fn until_no_session(server: &RtspServer) {
     wait_for(scaled(Duration::from_secs(5)), || {
         (server.stats().active_sessions == 0).then_some(())

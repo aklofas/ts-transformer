@@ -333,6 +333,7 @@ impl Rig {
     /// after a write has found it full. Toward a reader that has stopped
     /// reading that is the answer to the first window probe, about 200 ms
     /// later: a write that waits until then is taken then.
+    #[track_caller]
     pub(super) fn fill(&self, reader: &TcpStream) -> Instant {
         println!("pushing until a write waits");
         let mut last = self.server.interleaved_write_probe().1;
@@ -378,6 +379,7 @@ impl Rig {
 
     /// Until the server has reset `client`'s connection, its only stalled
     /// one, and `client` has read that.
+    #[track_caller]
     pub(super) fn until_reset(&self, port: u16, client: &TcpStream) {
         println!("waiting for the reset");
         let began = Instant::now();
@@ -390,6 +392,73 @@ impl Rig {
         // order.
         let end = fixtures::tcp_reader::read_out(client).1;
         assert_eq!(end, Some(ErrorKind::ConnectionReset));
+    }
+}
+
+/// The looks at a reader that takes a little in each round and is to be kept,
+/// for a failure message.
+#[cfg(target_os = "linux")]
+pub(super) struct Rounds {
+    began: Instant,
+    round: Instant,
+    longest: Duration,
+    held: usize,
+    fell: Instant,
+    /// The longest time in which the count of the bytes `reader` has not
+    /// acknowledged did not fall.
+    pub(super) longest_rest: Duration,
+}
+
+#[cfg(target_os = "linux")]
+impl Rounds {
+    /// A round sleeps 200 ms. One this long makes the reader another, slower
+    /// one, which the server may give up.
+    const TOO_LONG: Duration = Duration::from_secs(1);
+
+    pub(super) fn begin(port: u16, reader: &TcpStream) -> Self {
+        let held = fixtures::tcp_reader::kernel(port, reader).unwrap().1;
+        let now = Instant::now();
+        Self {
+            began: now,
+            round: now,
+            longest: Duration::ZERO,
+            held,
+            fell: now,
+            longest_rest: Duration::ZERO,
+        }
+    }
+
+    /// The look at the end of a round: the bytes `reader` has not
+    /// acknowledged.
+    #[track_caller]
+    pub(super) fn look(&mut self, rig: &Rig, port: u16, reader: &TcpStream) -> usize {
+        let row = fixtures::tcp_reader::kernel(port, reader);
+        let round = self.round.elapsed();
+        self.round = Instant::now();
+        self.longest = self.longest.max(round);
+        self.longest_rest = self.longest_rest.max(self.fell.elapsed());
+        let seen = format!(
+            "{:?} after the start; the longest round {:?}, the longest rest of the \
+             unacknowledged bytes {:?}; write timeouts {}, resets for send memory {}; {}",
+            self.began.elapsed(),
+            self.longest,
+            self.longest_rest,
+            rig.write_timeouts(),
+            rig.server.stats().connections_reset_send_memory,
+            fixtures::tcp_reader::table_reads()
+        );
+        assert!(
+            round < Self::TOO_LONG,
+            "the row's precondition is not met: a round took {round:?}; {seen}"
+        );
+        let Some((_, held)) = row else {
+            panic!("the reader is not kept: its connection is gone {seen}");
+        };
+        if held < self.held {
+            self.fell = Instant::now();
+        }
+        self.held = held;
+        held
     }
 }
 

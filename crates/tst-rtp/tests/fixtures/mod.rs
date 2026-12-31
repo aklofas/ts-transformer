@@ -31,6 +31,9 @@ pub fn md5_hex(s: &str) -> String {
 /// For tests that race a background thread (the RTSP client's thread
 /// pinging or reading, a server reaping a dropped connection) against their
 /// assertion, so a regression fails fast instead of hanging a CI runner.
+/// The panic names its caller, and so it does through a helper that is
+/// `#[track_caller]` too.
+#[track_caller]
 pub fn wait_for<T>(budget: Duration, mut f: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + budget;
     loop {
@@ -53,6 +56,7 @@ pub fn wait_for<T>(budget: Duration, mut f: impl FnMut() -> Option<T>) -> T {
 /// few microseconds and a parked one never does again, so the wait cannot
 /// pass early on a slow runner, only take longer. Panics after `budget`.
 #[cfg(feature = "rtsp-server")]
+#[track_caller]
 pub fn push_until_fanout_parks(
     server: &tst_rtp::RtspServer,
     budget: Duration,

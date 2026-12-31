@@ -85,6 +85,7 @@ fn send(p: &mut RawPublisher, ch: u8, packet: &mut [u8], seq: &mut u16) {
 }
 
 /// Waits until the mount has emitted `frames` frames.
+#[track_caller]
 fn wait_for_frames(mount: &PublishMountHandle, frames: u64) {
     wait_for(scaled(Duration::from_secs(10)), || {
         (mount.stats().frames_emitted >= frames).then_some(())

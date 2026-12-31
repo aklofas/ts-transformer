@@ -13,7 +13,9 @@ use tokio::time::Instant as Clock;
 
 use super::builder::RtspServerBuilder;
 use super::socket::{LOOK_EVERY, LOOKS_OVER_LIMIT, SEND_MEMORY_MARGIN};
-use super::test_support::{Paused, START, WAIT, builder, built, busy, fixtures, paused, started};
+use super::test_support::{
+    Paused, Rounds, START, WAIT, builder, built, busy, fixtures, paused, started,
+};
 use fixtures::own_socket::on_servers_side;
 use fixtures::raw_rtsp::{request, scaled};
 use fixtures::tcp_reader::{connect, kernel, play, playing, read_out, until_gone};
@@ -180,9 +182,10 @@ fn a_reader_whose_role_ended_with_a_full_queue_is_kept() {
         (opened() == START).then_some(())
     });
     let began = Instant::now();
+    let mut rounds = Rounds::begin(port, &reader);
     while began.elapsed() < LOOK_EVERY * (LOOKS_OVER_LIMIT + 2) {
         take();
-        let (_, held) = kernel(port, &reader).expect("the reader is kept");
+        let held = rounds.look(&rig, port, &reader);
         assert!(
             held > START + SEND_MEMORY_MARGIN,
             "the precondition is not met: {held} bytes held after {:?}",
