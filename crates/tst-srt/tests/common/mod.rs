@@ -203,6 +203,7 @@ impl Loopback {
             handle: Some(handle),
             ready,
             accepted,
+            caller: OnceLock::new(),
             cancel,
         }
     }
@@ -223,9 +224,11 @@ pub const ACCEPT_DEADLINE: Duration = Duration::from_secs(10);
 /// connection that breaks while still queued on the listener's accept
 /// queue; a test that closes its caller socket right after `connect`
 /// returns can lose that race when the accept thread is descheduled across
-/// the window (a loaded 2-vCPU CI runner). So a test that closes or cancels
-/// its caller before it joins calls [`wait_accepted`](Self::wait_accepted)
-/// in between: a connection that is held open cannot be pruned.
+/// the window (a loaded 2-vCPU CI runner). An accept that comes before the
+/// prune fails with "Connection was broken" instead. So a test that closes
+/// or cancels its caller before it joins calls
+/// [`wait_accepted`](Self::wait_accepted) in between: a connection that is
+/// held open meets neither.
 ///
 /// If the accept stays parked all the same, nothing else ever connects and
 /// the listener is owned by the parked thread, so without help the test
@@ -252,6 +255,9 @@ pub struct AcceptHandle<R> {
     ready: Arc<AtomicBool>,
     /// Set by the thread the moment `accept()` returns, Ok or Err.
     accepted: Arc<AtomicBool>,
+    /// The caller's side when [`wait_accepted`](Self::wait_accepted) saw the
+    /// accept return.
+    caller: OnceLock<String>,
     cancel: tst_srt::ResourceCancel,
 }
 
@@ -292,6 +298,7 @@ impl<R: Send + 'static> AcceptHandle<R> {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+        let _ = self.caller.set(format!("{:?}", caller()));
     }
 
     /// Consume the handle and return the closure's value. Panics if the
@@ -335,7 +342,17 @@ impl<R: Send + 'static> AcceptHandle<R> {
         handle
             .join()
             .expect("listener thread panicked")
-            .unwrap_or_else(|e| panic!("accept failed: {e}"))
+            .unwrap_or_else(|e| match self.caller.get() {
+                Some(side) => panic!(
+                    "accept failed: {e}. The test held its caller open until \
+                     then (`wait_accepted`); the caller's side: {side}"
+                ),
+                None => panic!(
+                    "accept failed: {e}. The test recorded no connection \
+                     (`wait_accepted`): a caller it closed before the accept \
+                     returned gives this error"
+                ),
+            })
     }
 }
 
