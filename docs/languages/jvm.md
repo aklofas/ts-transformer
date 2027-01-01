@@ -1602,7 +1602,7 @@ try (MuxSender s = MuxSender.open(
 so a parked `send*` ends with `SrtException(CLOSED)` instead of blocking the
 close.
 
-**Lossless shutdown.** `close()` cancels first and abandons pending bytes;
+**Ending a sender.** `close()` cancels first and abandons pending bytes;
 `finish()` drains them, throws the error that says why something was left as `SrtException`, then
 closes. `finish()` does not cancel a parked `send*` first, so it waits behind
 one. Call it once: the sender has ended, so after a `finish()` that threw

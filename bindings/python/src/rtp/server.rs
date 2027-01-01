@@ -984,7 +984,8 @@ impl PyRtspServer {
         self.inner.local_addr().map(crate::util::addr_tuple)
     }
 
-    /// Graceful shutdown: sends the Notice 5402 teardown to each active
+    /// Graceful shutdown: waits up to 500 ms for the listening socket to
+    /// close, sends the Notice 5402 teardown to each active
     /// session, then waits for the sessions to end, up to
     /// `RtspServerConfig.graceful_shutdown_drain_ms` plus 500 ms; each
     /// session's Notice write (1 s) and closing shutdown (500 ms) have

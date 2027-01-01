@@ -631,7 +631,8 @@ impl PyMuxSender {
     /// so a push in flight on another thread ends promptly with
     /// the transport's `CLOSED` kind; then drops the underlying
     /// transport (the pipeline `MuxSender::close` is itself cancel-first —
-    /// `finish()` is the lossless alternative on the Rust side). Over
+    /// `finish()` sends what is still buffered and reports the loss it can
+    /// see). Over
     /// `tcp://` and `tcps://` the close waits, with the GIL released, for
     /// the receiver to take what was sent: up to twice the round trip
     /// (250 ms to 5 s), counted over `tcps://` from the last bytes the
@@ -641,8 +642,9 @@ impl PyMuxSender {
     }
 
     /// Drain every byte the muxer still holds to the transport, raise the
-    /// error that says why something was left, then close the transport — the lossless
-    /// counterpart to `close()`. The sender is closed either way, so call it
+    /// error that says why something was left, then close the transport. Unlike
+    /// `close()` it sends what is still buffered and reports the loss it
+    /// can see. The sender is closed either way, so call it
     /// once: after a `finish()` that raised every later one raises `CLOSED`.
     /// After one that succeeded a second is a no-op unless the sender has
     /// been cancelled (after a cancel every `finish()` raises `CLOSED`). A

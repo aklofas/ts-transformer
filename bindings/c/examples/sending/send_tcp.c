@@ -249,8 +249,8 @@ int main(int argc, char **argv) {
      * Flush first. The sender sends one write per seven-packet bundle,
      * so 100 packets leave as 14 bundles and the last two stay buffered.
      * tst_tcp_sender_close is cancel-first and abortive: it discards that
-     * buffered tail, so tst_tcp_sender_flush must run before it for a
-     * lossless end of stream. close then closes the socket and frees all
+     * buffered tail, so tst_tcp_sender_flush must run before it to send
+     * the tail. close then closes the socket and frees all
      * associated memory; it is safe on a valid non-NULL pointer once no other
      * call on the sender is in flight (here the send loop has finished),
      * including after a send failure.

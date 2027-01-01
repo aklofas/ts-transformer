@@ -276,8 +276,8 @@ int main(int argc, char **argv) {
      * Flush first. The sender sends one datagram per seven-packet bundle,
      * so 100 packets leave as 14 bundles and the last two stay buffered.
      * tst_rist_sender_close is cancel-first and abortive: it discards that
-     * buffered tail, so tst_rist_sender_flush must run before it for a
-     * lossless end of stream as far as the sender's own buffer goes.
+     * buffered tail, so tst_rist_sender_flush must run before it to send
+     * the tail, as far as the sender's own buffer goes.
      * Flush hands the tail to librist; it does not wait for librist's
      * output queue or retransmission window to drain, so a close issued
      * at once can still drop packets librist has not transmitted. Give

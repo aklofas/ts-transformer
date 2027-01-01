@@ -787,7 +787,8 @@ another thread through `OpenCancel`.
 A cancel-first `close()` is abortive by design: for the raw-bytes
 `Sender`, a partial 7-packet bundle still in the framing buffer is not
 delivered — call `flush()` first when the tail matters, or end with
-`finish()`, the lossless end of both `Sender` and `MuxSender` (no cancel;
+`finish()`, which on both `Sender` and `MuxSender` sends what is still
+buffered and reports the loss it can see (no cancel;
 it waits behind a send parked on another thread, and the shell is closed
 after it). Dropping a `Managed*` shell without `close()` is abortive
 too: the drop cancels first, with the GIL released, rather than retrying
@@ -997,11 +998,12 @@ answer from the program config the sender was built from and never wait
 behind a parked send. `stats()`
 returns a `(SocketStats, MuxerStats)` tuple. There is no `flush()` — bytes
 flush per-send and again on `close()`. `close()` cancels first, then
-drains best-effort; `finish()` is the lossless path.
+drains best-effort; `finish()` sends what is still buffered and reports the
+loss it can see.
 
-**Lossless shutdown.** `close()` is cancel-first and abandons pending
+**Ending a sender.** `close()` is cancel-first and abandons pending
 bytes; `finish()` drains them, raises the error that says why something was left, then closes —
-use it when you need to know the tail reached the wire. `finish()` does
+use it when the tail matters. `finish()` does
 not cancel a parked send first, so it waits behind one; a second
 `finish()` after one that succeeded (or a `finish()` after `close()`) is a
 no-op, and the handle still takes a `close()` afterwards. Call it once: the
