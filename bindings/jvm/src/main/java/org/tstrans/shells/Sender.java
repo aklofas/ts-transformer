@@ -185,8 +185,9 @@ public class Sender extends NativeHandle {
      * kernel had not yet sent; bytes the receiver had acknowledged but not read are not
      * counted, and a reset that loses only those throws nothing. macOS and Windows give
      * no count: there a reset during the close, or a receiver that kept sending past that
-     * limit, throws {@code BROKEN} whenever the last send
-     * met a full send buffer, also when the receiver had read everything.
+     * limit, throws {@code BROKEN} whenever the last send met a full send buffer or, over
+     * {@code tcps://}, the close began with TLS records still to write, also when the
+     * receiver had read everything.
      *
      * <p>It throws {@code BROKEN} after a send that threw {@code BROKEN}, and over
      * {@code srt://} it can also do so when the connection was lost before the end,

@@ -784,7 +784,8 @@ impl Transport for TcpTransport {
     /// those is not reported. macOS and Windows give no count: there a reset
     /// during the close, or a peer that kept sending past that limit, is
     /// reported, without a number, whenever the last send met a full send
-    /// buffer, also when the receiver had read everything.
+    /// buffer or, over `tcps://`, the close began with TLS records still to
+    /// write, also when the receiver had read everything.
     ///
     /// When the caller's cancel has fired ([`TcpCancelHandle::cancel`], not
     /// only a [`TransportCancel::wake`]), the close does not wait for its
@@ -877,7 +878,15 @@ impl TcpTransport {
         let stop = move || fires.load(Ordering::Acquire) > 0;
         let bound =
             crate::close::close_bound(self.inner.socket().and_then(crate::close::smoothed_rtt));
-        crate::close::close_in_order(&mut self.inner, bound, &stop, self.stalled)
+        // TLS records still held are a last send that met a full send
+        // buffer: rustls took it whole, so no write came back short. Read
+        // before the write-out, which writes them.
+        #[cfg(feature = "tls")]
+        let stalled =
+            self.stalled || matches!(&self.inner, InnerStream::Tls(tls) if tls.holds_unwritten());
+        #[cfg(not(feature = "tls"))]
+        let stalled = self.stalled;
+        crate::close::close_in_order(&mut self.inner, bound, &stop, stalled)
     }
 
     /// Whether the caller's cancel has fired (not only a
@@ -1790,3 +1799,7 @@ mod connect_stream_tests {
         let _ = err; // any io::Error is acceptable; must not panic
     }
 }
+
+#[cfg(all(test, feature = "tls"))]
+#[path = "tls_finish_tests.rs"]
+mod tls_finish_tests;

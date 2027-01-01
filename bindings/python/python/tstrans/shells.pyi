@@ -311,9 +311,10 @@ class Sender:
         sent; bytes the receiver had acknowledged but not read are not
         counted, and a reset that loses only those raises nothing. macOS and
         Windows give no count: there a reset during the close, or a
-        receiver that kept sending past that limit, raises
-        ``BROKEN`` whenever the last send met a full send buffer, also when
-        the receiver had read everything."""
+        receiver that kept sending past that limit, raises ``BROKEN``
+        whenever the last send met a full send buffer or, over ``tcps://``,
+        the close began with TLS records still to write, also when the
+        receiver had read everything."""
     def is_alive(self) -> bool: ...
     def __enter__(self) -> Sender: ...
     def __exit__(
