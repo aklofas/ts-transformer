@@ -217,8 +217,9 @@ impl PyUdpTransportBuilder {
         slf
     }
 
-    /// Multicast TTL / IPv6 hop limit, 0 to 255; 8 when not called. An IPv6
-    /// group can be sent to on Unix only: elsewhere `build()` fails.
+    /// Multicast TTL / IPv6 hop limit, 0 to 255. Not called: the
+    /// URL's `ttl=`, else 8. An IPv6 group can be sent to on Unix only:
+    /// elsewhere `build()` fails.
     fn ttl(mut slf: PyRefMut<'_, Self>, v: u8) -> PyRefMut<'_, Self> {
         slf.ttl = Some(v);
         slf

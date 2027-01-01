@@ -151,7 +151,9 @@ class TransportBuilder:
         ...
 
     def ttl(self, v: int) -> TransportBuilder:
-        """Multicast TTL / IPv6 hop limit, 0 to 255; 8 when not called.
+        """Multicast TTL / IPv6 hop limit, 0 to 255.
+
+        Not called: the URL's ``ttl=``, else 8.
 
         An IPv6 group can be sent to on Unix only: elsewhere ``build()`` fails.
         """
