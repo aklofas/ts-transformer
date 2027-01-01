@@ -839,11 +839,15 @@ pub(crate) fn bind_server_udp_pair(
 /// Returns the UDP target address for a unicast PLAY: preserves the
 /// client's IP from the TCP control connection and substitutes the
 /// RTP port that the client advertised in its SETUP `client_port` field.
+/// An IPv6 peer's scope id is kept: it names the interface a link-local
+/// address is reached by.
 ///
 /// Separating this from `handle_play` makes it directly unit-testable
 /// without setting up a full `ServerState`.
 pub(crate) fn compute_udp_play_target(peer: SocketAddr, client_rtp_port: u16) -> SocketAddr {
-    SocketAddr::new(peer.ip(), client_rtp_port)
+    let mut target = peer;
+    target.set_port(client_rtp_port);
+    target
 }
 
 /// PLAY handler — RFC 7826 §13.4 / RFC 2326 §10.5.
@@ -3460,5 +3464,17 @@ mod tests {
             target,
             "127.0.0.1:5004".parse::<std::net::SocketAddr>().unwrap()
         );
+    }
+
+    /// A link-local IPv6 peer is reached by one interface, the one its
+    /// scope id names: the target keeps it, or the system picks the
+    /// interface the media leaves by.
+    #[test]
+    fn compute_udp_play_target_keeps_an_ipv6_scope_id() {
+        let ip = "fe80::1".parse().unwrap();
+        let peer = std::net::SocketAddrV6::new(ip, 40000, 0, 3);
+        let target = compute_udp_play_target(peer.into(), 5004);
+        let wanted = SocketAddr::V6(std::net::SocketAddrV6::new(ip, 5004, 0, 3));
+        assert_eq!(target, wanted, "the target is {target}, not {wanted}");
     }
 }
