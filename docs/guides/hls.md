@@ -371,8 +371,9 @@ raised; a Windows Server 2025 machine held 200 when measured). Until the
 accept the system's own receive size applies, so the queue can hold memory in
 the kernel: on Linux 7.0, at its default of 131 072 bytes, a waiting
 connection whose client had sent all it could held about 114 KiB of it
-(measured with 50, on loopback), which for 4 096 of them comes to about 460 MiB (by multiplication,
-not a bound). When the server stops, the connections still in the queue end
+(measured with 50, on loopback), which for 4 096 of them comes to about
+460 MiB (by multiplication, not a bound).
+When the server stops, the connections still in the queue end
 without an answer, and no statistic counts them. Each newcomer
 waits its turn behind those ahead of it, and one that comes to a full queue is
 not taken: its client repeats the connect a second or more later, or gives up
@@ -489,8 +490,9 @@ many bytes from the server over the window. A player on a link below it
 then reads fast passes, since the judgment is the window's average, and the
 time between two requests counts for nothing. Only a response that outlasts
 the kernel's buffer and hyper's by a `write_timeout` is judged this way: at
-the defaults on Linux a response under about 0.9 MB is not, nor the last 0.9 MB of a
-larger one. Once the server has ended the connection (see "A connection the
+the defaults on Linux a response under about 0.9 MB is not, nor the last
+0.9 MB of a larger one.
+Once the server has ended the connection (see "A connection the
 server ends") the rule holds for what its kernel still has to deliver, however
 small the response, where the server can count that: at the default
 `send_buffer` that is normally less than the 960 KiB a client must take in 30
@@ -550,8 +552,9 @@ nothing for `write_timeout`, takes less than `min_send_rate` over one, sends
 more than 64 KiB after the end, the network reports the connection gone, or
 the server stops, or, at the cap on Linux and macOS, once it has taken nothing
 for 3 s (half of `write_timeout` when shorter) and a newcomer of another source
-takes its place (see "The cap and eviction"). Once the client has taken every byte the server
-closes the connection: at once when the client has ended its side; otherwise
+takes its place (see "The cap and eviction"). Once the client has taken every
+byte the server closes the connection: at once when the client has ended its
+side; otherwise
 it goes on reading and discarding what the client sends, within the same
 64 KiB, until the client ends its side or 250 ms have passed, and then closes.
 A close with bytes from the client unread, or with more of them on their way,
