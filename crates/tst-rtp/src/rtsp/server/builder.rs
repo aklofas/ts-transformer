@@ -157,7 +157,9 @@ impl RtspServerBuilder {
     }
 
     /// Start building from an already-parsed [`RtspUrl`]. Skips the
-    /// `validate_for_server_bind` check — caller is responsible.
+    /// `validate_for_server_bind` check — caller is responsible. The URL's
+    /// host is to be a bare IP literal, without brackets and without a scope
+    /// id.
     ///
     /// A bind URL must not carry a user name or a password: `build()`
     /// refuses it. Configure the server's credential with `auth_basic` or

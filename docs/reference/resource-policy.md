@@ -431,7 +431,7 @@ sizes too.
   `reader_send_buffer`, for up to two seconds in every three, for as long as
   it likes (by calculation, not run).
 - Connections without a credential can hold every place of `max_sessions` for
-  30 s each (on an `rtsps://` server up to 30 s more, for the TLS handshake),
+  30 s each (on an `rtsps://` server up to 30 s more by default, for the TLS handshake),
   and come again.
 - On Linux and Android with kernel 5.15 or later a publisher has no bound but
   the system's unless `publisher_recv_buffer` is set.

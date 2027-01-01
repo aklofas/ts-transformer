@@ -191,12 +191,12 @@ public final class RtspServer extends NativeHandle {
      * defaults to 1 (link-local); {@code iface} pins the NIC (for an IPv4 group the IPv4
      * address of a local interface, for an IPv6 group an interface name), or
      * {@code null}. An IPv6 group works on Unix only, with or without {@code iface}. The
-     * mount's socket is built after this call has returned: with an interface the system
-     * cannot use, or an IPv6 group off Unix, the call still returns a handle, one
+     * mount's socket is built by a task the call starts and does not wait for: with an
+     * interface the system cannot use, or an IPv6 group off Unix, the call still returns a handle, one
      * error-level log line names the reason, and the mount sends nothing.
      *
-     * @throws RtspException {@code MOUNT} for an invalid/duplicate mount path or invalid
-     *     group/address, or on a server that does not allow UDP media ({@link
+     * @throws RtspException {@code MOUNT} for an invalid/duplicate mount path, an invalid
+     *     group/address or an {@code iface} that is empty or has a space in it, or on a server that does not allow UDP media ({@link
      *     RtspServerConfig#allowUdpMedia()}: by default an {@code rtsps://} server);
      *     {@code CLOSED} if the server is stopped
      * @throws MuxException if the muxer rejects {@code programConfig}

@@ -179,7 +179,8 @@ pub enum TstRtspClockAlignment {
 /// - `frames_emitted`: frames emitted to PLAY readers and the application
 ///   transport.
 /// - `frames_dropped_app`: frames dropped because the application
-///   transport's queue was full (the application stopped reading).
+///   transport's queue was full (the application stopped reading, or frames
+///   came faster than it read).
 /// - `frames_dropped_readers`: frames dropped across lagging PLAY readers.
 /// - `aus_emitted` / `aus_dropped` / `aus_reordered`: access units of an
 ///   elementary publisher muxed, dropped, and muxed with a PTS below an

@@ -287,7 +287,8 @@ static void print_stats(TstRtspServer *server, mount_slot *slots, size_t n) {
          * arrived, provisional after 2 s without them.  A nonzero
          * `aus_reordered` means the publisher sends B-frames, which the
          * re-muxed TS carries with a PTS and no DTS.  A growing
-         * `frames_dropped_app` means this application stopped reading. */
+         * `frames_dropped_app` means this application stopped reading, or that
+         * frames come faster than it reads. */
         printf("[%s] %s; alignment=%s aus_emitted=%" PRIu64 " aus_dropped=%" PRIu64
                " aus_reordered=%" PRIu64 " klv_units_emitted=%" PRIu64
                " frames_emitted=%" PRIu64 " frames_dropped_app=%" PRIu64

@@ -314,9 +314,11 @@ pub unsafe extern "C" fn tst_rtsp_cancel_handle_free(handle: *mut TstRtspCancelH
 /// for the same four. A `tst_rtsp_server_next_publisher` that was already
 /// waiting wakes with `TST_E_CLOSED`.
 ///
-/// `stop` retires the server; the runtime shuts down (at most 5 s) when
-/// the last reference drops, which may be inside `tst_rtsp_server_free` or
-/// inside a call that was still parked.
+/// `stop` retires the server and releases its runtime, whose shutdown may
+/// take up to 5 s more inside this call. When another call still uses the
+/// server at that moment (a `tst_rtsp_server_next_publisher` that is just
+/// waking, a `tst_rtsp_server_remove_mount`), the shutdown runs inside that
+/// call instead.
 ///
 /// `drain_ms` is ignored: the drain is the one set with
 /// `tst_rtsp_server_builder_graceful_shutdown_drain_ms`. The parameter is
@@ -367,9 +369,8 @@ pub unsafe extern "C" fn tst_rtsp_server_stop(
 
 /// Free the RTSP server handle.
 ///
-/// Drops the `Box<TstRtspServer>`. `tst_rtsp_server_stop` retires the
-/// server; the runtime shuts down when the last reference drops, which may
-/// be inside `_free` or inside a call that was still parked. If `_free` is
+/// Drops the `Box<TstRtspServer>`. After a `tst_rtsp_server_stop` that
+/// succeeded no runtime is left for `_free` to shut down. If `_free` is
 /// called WITHOUT a prior `_stop`, Drop takes the hard-cancel path: it
 /// closes the publish side, fires the sessions' cancel, then shuts the
 /// tokio Runtime down with a 5 s budget, which drops the tasks still

@@ -1243,14 +1243,18 @@ impl RtspServer {
     /// background task drains the broadcast and sends to the group;
     /// per-client SETUP responses point clients at the group. The task
     /// holds its place in the mount's queue when this call returns: what is
-    /// pushed while its socket is still being built is sent once it is.
+    /// pushed while its socket is still being built waits in that queue and
+    /// is sent once the socket is there. The queue holds
+    /// [`RtspServerBuilder::fanout_capacity`] frames (rounded up to a power
+    /// of two): past that the oldest are dropped, and counted in
+    /// [`MountStats::frames_dropped_total`](crate::rtsp::server::MountStats::frames_dropped_total).
     ///
     /// `iface` is, for an IPv4 group, the IPv4 address of a local interface
     /// (`iface=192.168.1.50`; an interface name such as `eth0` cannot be used
     /// there), and for an IPv6 group an interface name. An IPv6 group works on
-    /// Unix only, with or without `iface`. The group's socket is built after
-    /// this call, which does not wait for it: with an interface the system
-    /// cannot use, or an IPv6 group off Unix, the call still returns
+    /// Unix only, with or without `iface`. The group's socket is built by a
+    /// task this call starts and does not wait for: with an interface the
+    /// system cannot use, or an IPv6 group off Unix, the call still returns
     /// `Ok`, one `error`-level log line names the reason, and the mount sends
     /// nothing.
     ///
@@ -1485,7 +1489,8 @@ impl RtspServer {
 
     /// Graceful shutdown. From the moment `stop()` begins the server
     /// accepts no new connection, apart from at most the one accept already
-    /// in progress, which is ended with the other sessions. The listening
+    /// in progress, which is ended with the other sessions unless it is
+    /// still in its TLS handshake (see below). The listening
     /// socket is closed before the Notices below are written: `stop()` waits
     /// up to 500 ms for the server's runtime to close it, so when it returns
     /// the socket is closed unless that runtime was too busy to run the
@@ -1505,7 +1510,8 @@ impl RtspServer {
     /// A connection the server accepted just before `stop()` began, whose
     /// session has not started yet, can miss the Notice and is ended with
     /// the others. One still in its TLS handshake is not ended by this call:
-    /// it holds the wait for the sessions to its bound, then keeps its
+    /// the wait for the sessions covers it, so a handshake that does not end
+    /// before holds that wait to its bound. It then keeps its
     /// socket and its place in [`Self::stats`] until the handshake ends, at
     /// the latest at the builder's `tls_handshake_timeout` (30 s by default),
     /// or until the server is dropped.

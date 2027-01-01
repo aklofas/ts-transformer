@@ -379,8 +379,9 @@ never hold the difference.
 What it does not promise: a connection with no session yet (silent, or
 OPTIONS only, authenticated or not) still holds one of the `max_sessions`
 until its 30 s admission deadline (on `rtsps://` it starts after the TLS
-handshake, which may take up to 30 s more), so a publisher's connection can still
-find the server full for a moment. `max_readers(0)` means no readers at all
+handshake, which may take up to 30 s more by default; in Rust
+`RtspServerBuilder::tls_handshake_timeout` sets that bound), so a publisher's
+connection can still find the server full for a moment. `max_readers(0)` means no readers at all
 (`max_sessions(0)` counts as 1), and a cap at or above `max_sessions`
 protects nothing.
 
