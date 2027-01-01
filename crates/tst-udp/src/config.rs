@@ -6,7 +6,8 @@ use tst_core::transport::SourcePin;
 
 /// Per-transport socket knobs.
 ///
-/// All fields have sane OS-default behavior when set to `None`.
+/// A field left `None` keeps the system's default or sets nothing, except
+/// `ttl` (8) and `pkt_size` (1 316 bytes).
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct UdpConfig {
@@ -14,8 +15,10 @@ pub struct UdpConfig {
     /// local interface. An interface name, and any value for an IPv6 group,
     /// is refused at open.
     pub iface: Option<String>,
-    /// IPv4 multicast TTL / IPv6 multicast hop limit. 1-255. `None` sends to
-    /// a multicast group with 8. No effect on a unicast send.
+    /// IPv4 multicast TTL / IPv6 multicast hop limit, 0 to 255. `None` sends
+    /// to a multicast group with 8. No effect on a unicast send. Sending to an
+    /// IPv6 group works on Unix only, whatever this field says: elsewhere the
+    /// open fails.
     pub ttl: Option<u8>,
     /// IP TOS / DSCP byte. Common values: 0xb8 (EF), 0x68 (AF31).
     pub tos: Option<u8>,
