@@ -27,7 +27,7 @@ import org.tstrans.shells.Sender;
  * is quiet.
  *
  * <p>{@code close()} is cancel-first and abandons whatever the muxer still
- * holds; {@code finish()} is the lossless counterpart. The peer here is a
+ * holds; {@code finish()} is the counterpart that drains. The peer here is a
  * listener-mode {@link Receiver} that never reads, so libsrt's own send buffer
  * absorbs the payload and the drain has nothing to report — what these pin is
  * that {@code finish()} succeeds, leaves the sender closed, stays quiet on a

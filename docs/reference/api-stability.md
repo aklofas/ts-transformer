@@ -231,5 +231,5 @@ poisoned lock). Two alternative designs were considered and rejected:
   rejected up front). Rejected because it requires a cap + overflow
   policy + age telemetry on the bare shell — duplicating exactly what
   `ManagedTransport` already provides one layer up. The bare shell
-  stays a thin primitive by design; callers who want lossless behavior
-  reach for `Managed*`.
+  stays a thin primitive by design; callers who want messages held across
+  an outage reach for `Managed*`.

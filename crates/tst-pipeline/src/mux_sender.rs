@@ -2206,7 +2206,7 @@ mod multi_stream_tests {
 
     #[test]
     fn finish_drains_pending_bytes() {
-        // The lossless explicit-shutdown path: finish() must drain pending_bytes
+        // The draining shutdown path: finish() must drain pending_bytes
         // before marking closed — close() is the prompt/lossy primitive
         // and deliberately does not make this guarantee.
         let cfg = {
@@ -2915,7 +2915,7 @@ mod cancel_tests {
 
     #[test]
     fn explicit_finish_drains_pending_without_cancel() {
-        // The lossless explicit shutdown is finish(), which drains WITHOUT
+        // The draining shutdown is finish(), which drains WITHOUT
         // cancelling (a cancel forfeits the tail); close() is the prompt/lossy
         // primitive and cancels first by contract.
         let state = Arc::new(std::sync::Mutex::new(TailLossState {

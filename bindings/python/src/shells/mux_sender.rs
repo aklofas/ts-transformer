@@ -660,7 +660,7 @@ impl PyMuxSender {
     /// connection was lost before the end, even if the receiver has
     /// everything.
     fn finish(&self, py: Python<'_>) -> PyResult<()> {
-        // lossless shutdown: drains the muxer through the transport, documented to wait behind a send in flight
+        // finish() drains the muxer through the transport, documented to wait behind a send in flight
         match crate::util::allow_threads_parking(py, || {
             self.owned
                 .with_ref_blocking_unless_cancelled(BlockingReason::IsItselfBlocking, |s| {

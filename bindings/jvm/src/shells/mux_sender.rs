@@ -636,7 +636,7 @@ jni_native! {
         let Some(domain) = REGISTRY.snapshot(handle as u64, |s| s.domain) else {
             return;
         };
-        // lossless shutdown: drains the muxer through the transport, documented to wait behind a send in flight
+        // finish() drains the muxer through the transport, documented to wait behind a send in flight
         match REGISTRY.with_ref_blocking_unless_cancelled(handle as u64, BlockingReason::IsItselfBlocking, |inner| {
             inner.finish()
         }) {
