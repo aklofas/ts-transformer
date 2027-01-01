@@ -454,7 +454,8 @@ pub(crate) fn unregister_session(state: &Arc<ServerState>, entry: &Arc<ActiveSes
 /// nor `multicast` on a unicast mount; a `unicast` or unmarked spec on a
 /// multicast mount is served the mount's group. A UDP reader's RTP goes to
 /// the IP of its control
-/// connection's peer at the `client_port` it named; no address is learned
+/// connection's peer at the `client_port` it named, a link-local IPv6 peer's
+/// through the interface it connected by; no address is learned
 /// from the media path (no NAT traversal). It leaves from the address the
 /// reader connected to, also on a server bound to `0.0.0.0` or `::` (where
 /// that address cannot be bound, a scoped IPv6 one, from the listener's). A UDP
