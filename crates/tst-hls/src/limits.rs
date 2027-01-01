@@ -94,8 +94,8 @@ pub struct HttpLimits {
     /// sockets, in a test build that marked every connection at the cap as
     /// such a one and then connected as many newcomers: 1 over the cap at caps
     /// of 100 to 1 600; where the newcomers came right behind those
-    /// connections, up to 2 over the cap at 256 and 400, 5 over it at 800 and
-    /// 14 over it at 1 600).
+    /// connections, up to 2 over the cap at 256 and 400, up to 5 at 800 and
+    /// up to 14 at 1 600, in ten runs each).
     /// Clients that connect faster than the server takes them wait,
     /// unaccepted, in the listen queue. A connection that waits there is
     /// not the server's yet: no limit here applies to it, no statistic counts
