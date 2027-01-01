@@ -241,8 +241,9 @@ impl fmt::Display for Undelivered {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.bytes {
             Some(n) => write!(f, "{n} {} were lost: {}", self.what, self.why),
-            // No count: the last send met a full send buffer, which is all
-            // the system tells.
+            // No count: the last send met a full send buffer, or the close
+            // began with TLS records still to write, which is all that is
+            // known.
             None => write!(f, "{} may have been lost: {}", self.what, self.why),
         }
     }

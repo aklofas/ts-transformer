@@ -247,7 +247,8 @@ pub struct TcpTransport {
     end_reason: EndReasonHandle,
     /// Whether the last send that reached the socket met a full send buffer
     /// (a write timed out or took a short count). [`Transport::abandon`]
-    /// reads it where the kernel gives no count of unsent bytes.
+    /// reads it where the kernel gives no count of unsent bytes, and so
+    /// does the ordinary close, beside the TLS records it still holds.
     stalled: bool,
     /// An end ran (`close` from either trait, `finish`, or `abandon`): the
     /// first end wins, so an end after it does nothing.
