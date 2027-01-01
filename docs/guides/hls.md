@@ -364,13 +364,17 @@ once, with nothing sent (counted in `connections_refused_cap`). There is no
 number of places per source to set.
 
 After a newcomer has taken a place, the server gives the connection whose
-place was taken a turn to close before it accepts the next one, so against
-clients that send nothing it holds `max_connections` sockets and a few open
-(measured on Linux at caps of 64 and 256). A newcomer that finds several ended
-connections whose clients have taken every byte frees all their places, and
-many more sockets can then be open for a moment (measured on Linux, with every
-place so and as many newcomers at once: 391 at a cap of 256, 603 at 400).
-Clients that connect faster than the server takes them wait, unaccepted, in the listen queue. A connection that
+place was taken a turn to close before it accepts the next one, so it holds
+`max_connections` sockets and a few open (measured on Linux against clients
+that send nothing, at caps of 64 and 256). A newcomer that finds several ended
+connections whose clients have taken every byte takes the place of one, the
+oldest, and the others keep theirs (measured on Linux, on loopback, by the
+server's own count of its open sockets, in a test build that marked every
+connection at the cap as such a one and then connected as many newcomers: one
+more than the cap at caps of 100 to 1 600; where the newcomers came right
+behind those connections, up to 2 more at 256 and 400, 5 at 800 and 14 at
+1 600). Clients that connect faster than the server takes them wait,
+unaccepted, in the listen queue. A connection that
 waits there is not the server's yet: none of the limits above applies to it, no
 statistic counts it, and its receive buffer is set to 64 KiB only when it is accepted. The
 server asks for a queue of 4 096 connections; the system may cut that (Linux
@@ -597,7 +601,9 @@ then, and is counted in `write_timeouts`.
 
 **Descriptors and a disk read.** A connection holds one descriptor, its
 socket; one that is being sent a segment holds a second, the open segment
-file, so the process needs about twice `max_connections` plus a few. A
+file, so the process needs about twice `max_connections` plus a few, among
+them, at the cap, the sockets of connections whose places were just taken (see
+"The cap and eviction"). A
 connection the server has not accepted yet holds none: at the cap those wait
 in the listen queue. A segment is read from disk in chunks of at most 64 KiB
 on the server's one thread, so a slow disk read stalls every connection for
