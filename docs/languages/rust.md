@@ -446,7 +446,7 @@ TEARDOWN with it when it was among that, and a server can also read the
 TEARDOWN and then meet the reset (a server that reads normally sees the same
 when the cancel comes right after a burst of media). A drop,
 after a cancel too, `Transport::close`, and a cancel followed by a
-`close()` on macOS and Windows end the connection at once and in order;
+`close()` on macOS and Windows end the connection in order;
 `sndbuf` bounds what the kernel still holds then for a server that has
 stopped reading. A push's `close()` without a cancel first sends its queued media, so
 to a server that has stopped reading the write stall ends it, with a reset.

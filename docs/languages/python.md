@@ -1484,7 +1484,7 @@ with RtspClient.connect(cfg) as session:
   meet the reset (a server that reads normally sees the same when the cancel
   comes right after a burst of media). Any other end,
   a session left open at interpreter exit included, and a cancel followed
-  by a `close()` on macOS and Windows, ends it at once and in order; a push's `close()` without a cancel first
+  by a `close()` on macOS and Windows, ends it in order; a push's `close()` without a cancel first
   sends its queued media, so to a server that has stopped reading the write
   stall ends it, with a reset. Outside 1 byte to 256 MiB
   raises `ValueError`. `undelivered_timeout_ms=` (1000 to 60000, else
