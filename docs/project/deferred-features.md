@@ -2502,7 +2502,7 @@ Shipped in 0.10.0 as listen rules — `SrtListener::rules()`; see the [SRT guide
 
 ### HLS publisher — SUPPORTED
 
-Shipped 0.3.0 in the `tst-hls` crate, with path traversal (CWE-22), VOD / EVENT serving and the loopback bind default closed and segments opening on PAT and PMT, and on a keyframe when the GOP fits the segment duration; see the [HLS guide](/docs/guides/hls.md).
+Shipped 0.3.0 in the `tst-hls` crate, with path traversal (CWE-22), VOD / EVENT serving and the loopback bind default closed and, through `MuxPublisher`, segments opening on PAT and PMT, and on a keyframe when the GOP fits the segment duration; see the [HLS guide](/docs/guides/hls.md).
 
 ### JVM HLS surface — SHIPPED
 

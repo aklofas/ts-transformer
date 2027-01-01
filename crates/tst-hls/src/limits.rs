@@ -39,12 +39,13 @@ use std::time::Duration;
 /// place back only when the kernel holds no unsent bytes for it, or with a
 /// reset, which discards them. On Windows that rests on the system's TCP
 /// statistics, which have not been verified on a path that loses packets. On
-/// Windows a connection that is still read on has the server's side shut, and
-/// is then closed, not reset, also when its client sends more than 64 KiB or
-/// the server stops: neither waits for a last read, and what the system then
-/// does with bytes of the client's that were left unread was not run there.
-/// The server counts the bytes its kernel holds
-/// on Linux, macOS and Windows 10, version 1703 or later. Where it cannot, the client's
+/// Windows a connection whose client has taken every byte, while it is still
+/// read on, has the server's side shut, and is then closed, not reset, also
+/// when its client sends more than 64 KiB or the server stops: neither waits
+/// for a last read, and what the system then does with bytes of the client's
+/// that were left unread was not run there. The server counts the bytes its
+/// kernel holds on Linux, macOS and Windows 10, version 1703 or later. Where
+/// it cannot, the client's
 /// end of its side ends the wait with a close, so a client that ends its side
 /// and reads nothing leaves its bytes in the kernel, and a client still
 /// reading one `write_timeout` after the server's end is reset (on Windows
@@ -89,9 +90,9 @@ pub struct HttpLimits {
     /// and a few open (measured on Linux at caps of 64 and 256). A newcomer
     /// that finds several ended connections whose clients have taken every
     /// byte frees all their places, and many more sockets can then be open for
-    /// a moment (measured on Linux with every place so: 391 at a cap of 256,
-    /// 603 at 400). Clients that connect faster than the server takes them
-    /// wait, unaccepted, in the listen queue. A connection that waits there is
+    /// a moment (measured on Linux, with every place so and as many newcomers
+    /// at once: 391 at a cap of 256, 603 at 400). Clients that connect faster
+    /// than the server takes them wait, unaccepted, in the listen queue. A connection that waits there is
     /// not the server's yet: no limit here applies to it, no statistic counts
     /// it, and its receive buffer is set to 64 KiB only when it is accepted.
     /// The server asks for a queue of 4 096 connections; the system may cut
