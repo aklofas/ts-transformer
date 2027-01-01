@@ -471,7 +471,12 @@ impl PyHlsPublisherBuilder {
     /// a second or two can reset a client that is reading: one that reads
     /// slowly can take nothing for a second or more at a time, since its
     /// kernel may announce new room only in large steps. The default
-    /// (30 000) is far above that.
+    /// (30 000) is far above that. `min_send_rate` is the slowest a client
+    /// may take a response, in bytes a second (default 32 768; 0 turns the
+    /// rule off). A client that takes less over a write timeout is reset,
+    /// while a response is sent (at the defaults one of less than about
+    /// 0.9 MB is not judged then) and, where the server can count what the
+    /// kernel holds, after the server has ended the connection.
     ///
     /// At `max_connections` a newcomer takes the place of an idle
     /// connection: of the client sources (an IPv4 address or an IPv6 /64)
@@ -574,7 +579,11 @@ impl PyHlsPublisherBuilder {
     /// Raises `HlsError(BIND_FAILED)` / `HlsError(INVALID_CONFIG)` /
     /// `HlsError(TLS_DISABLED)` per the failure. The builder keeps its
     /// settings, also after a refused build: another `build()` builds
-    /// another publisher with them.
+    /// another publisher with them. `build()` first deletes every
+    /// `segment_*.ts` and the `playlist.m3u8` in the output directory and
+    /// binds after that, so a second `build()` with the same directory
+    /// deletes a running publisher's files, also when it then raises
+    /// `HlsError(BIND_FAILED)`.
     fn build(&mut self, py: Python<'_>) -> PyResult<PyHlsPublisher> {
         let b = &self.inner;
         let pub_ = crate::util::allow_threads_parking(py, || b.build())

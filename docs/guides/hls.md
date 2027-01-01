@@ -660,7 +660,8 @@ distinct bind port if each runs its own server, or `no_server()`) — two publis
 same directory will clobber each other's segment numbering and playlist.
 
 One publisher instance is one presentation. A new instance at the same
-output directory deletes the previous files and restarts
+output directory deletes the previous files, also when its server then fails to
+bind, and restarts
 `#EXT-X-MEDIA-SEQUENCE` at 0, and the segment names begin again at
 `segment_00000.ts`. A cache in front of it can then answer with a segment of
 the instance before, so serve each instance under a new URL (another port, or
@@ -756,7 +757,8 @@ the full producer + JavaScript client contract for both hls.js paths.
   before the timeline's highest. After a `cut_segment` of your own such a
   step back marks the segment it opens. A restart that lands where a
   reordered picture would, or that follows a timeline's only access unit and
-  a `cut_segment` of your own, is not told from reordering.
+  a `cut_segment` of your own, is not told from reordering. A jump forward
+  right behind a `cut_segment` of your own is not marked either.
   A raw 33-bit PTS wrap is not a restart: spans are measured across it, so
   the wrap alone does not cut and never produces a zero-duration segment.
   The playlist marks the new segment with `#EXT-X-DISCONTINUITY`, as RFC
