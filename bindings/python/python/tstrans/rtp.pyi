@@ -1393,7 +1393,8 @@ class RtspServer:
         ...
     def stop(self, *, drain_ms: Optional[int] = ...) -> None:
         """Graceful stop (up to 500 ms for the listening socket to close,
-        Notice 5402 to each session, then the drain the config sets). ``drain_ms`` is deprecated and ignored: passing it
+        Notice 5402 to each session, then the drain the config sets).
+        ``drain_ms`` is deprecated and ignored: passing it
         warns ``DeprecationWarning``; removed in 0.12.0."""
         ...
     def cancel_handle(self) -> RtspServerCancelHandle: ...
