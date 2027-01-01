@@ -192,9 +192,25 @@ pub(crate) fn smoothed_rtt(sock: &TcpStream) -> Option<Duration> {
     }
 }
 
+#[cfg(all(test, feature = "tls"))]
+thread_local! {
+    static NO_COUNT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make this thread's closes read no count of unsent bytes, as on a system
+/// that gives none.
+#[cfg(all(test, feature = "tls"))]
+pub(crate) fn no_count_for_test() {
+    NO_COUNT.set(true);
+}
+
 /// The kernel's count of bytes written to `sock` and not yet sent, where
 /// the system gives one (Linux and Android).
 fn unsent(sock: &TcpStream) -> Option<usize> {
+    #[cfg(all(test, feature = "tls"))]
+    if NO_COUNT.get() {
+        return None;
+    }
     #[cfg(unix)]
     {
         tst_core::net::unsent_bytes(std::os::fd::AsFd::as_fd(sock))
@@ -242,7 +258,8 @@ impl fmt::Display for Undelivered {
 /// the kernel keeps sending what it holds.
 ///
 /// `stalled` stands in for the kernel's count of unsent bytes where the
-/// system gives none: the last send met a full send buffer.
+/// system gives none: the last send met a full send buffer, or left TLS
+/// records that were still held when the close began.
 pub(crate) fn close_in_order(
     inner: &mut InnerStream,
     bound: Duration,
