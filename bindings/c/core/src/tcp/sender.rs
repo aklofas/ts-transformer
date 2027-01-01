@@ -94,7 +94,8 @@ pub unsafe extern "C" fn tst_tcp_sender_open(url: *const c_char) -> *mut TstTcpS
 ///
 /// The connection then closes in order: the receiver reads what it takes
 /// within the close's bound, then the end of the stream. The close waits
-/// for it up to twice the round trip (250 ms to 5 s), counted over
+/// for it up to twice the round trip (250 ms to 5 s; 250 ms on Android),
+/// counted over
 /// `tcps://` from the last bytes the kernel took, and 5 s at most in all.
 /// After
 /// `tst_tcp_sender_cancel`, the

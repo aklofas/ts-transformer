@@ -1129,7 +1129,8 @@ impl<T: Transport> MuxSender<T> {
     ///
     /// The end runs under the sender's lock, as in `finish`
     /// and the drop: the wait for room, and a `tcp://` / `tcps://` close that
-    /// waits for its peer (up to twice the round trip, 250 ms to 5 s,
+    /// waits for its peer (up to twice the round trip, 250 ms to 5 s, and
+    /// 250 ms on Android,
     /// counted over `tcps://` from the last bytes the kernel took, and 5 s
     /// at most in all), hold every other call
     /// on this sender from another thread, a getter or a send, until it

@@ -264,7 +264,8 @@ the stream. `finish()` never resets, and neither does an end after it. A
 `TcpTransport` or `ManagedTransport` used without a shell is not reset by
 its `close()`: call `abandon()` for that. Without your cancel, the
 ordinary close of a `tcp://` or `tcps://` sender waits for the receiver to
-take what it holds: up to twice the round trip (250 ms to 5 s), counted over
+take what it holds: up to twice the round trip (250 ms to 5 s; 250 ms on
+Android), counted over
 `tcps://` from the last bytes the kernel took, and 5 s at most in all; your
 cancel, fired before the end or during it, ends that wait within about one
 tick

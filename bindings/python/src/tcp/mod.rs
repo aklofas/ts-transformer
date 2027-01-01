@@ -543,7 +543,9 @@ impl PyTcpTransport {
                 Err(_) => return Err(Refused::Busy),
             }
             // A close that began (or a cancel) is reported as such, also
-            // while the close still waits for a recv to leave the slot.
+            // while the close still waits for a recv to leave the slot. A
+            // cancel found here overtook nothing: the object still owns the
+            // connection, and its close or collection ends it.
             if self.cancel.is_cancelled() {
                 self.conversion.store(OPEN, Ordering::SeqCst);
                 return Err(Refused::Closed);

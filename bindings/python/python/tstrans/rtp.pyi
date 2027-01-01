@@ -772,7 +772,9 @@ class RtspPushSession:
         returns at once. It first sends the media still queued, so to a
         server that has stopped reading it ends at the client's 5 s write
         stall, which resets the connection. After a cancel fired through a
-        `cancel_handle()` it does not wait, and on Linux and Android it
+        `cancel_handle()` it waits neither for the queued media nor for the
+        TEARDOWN's reply, only up to 500 ms for the TEARDOWN to be written and
+        up to 2 s for the client's thread, and on Linux and Android it
         resets the connection when the kernel still holds bytes of it that it
         has not sent: the server reads what had reached it, then the reset.
         What the kernel had not sent is lost, the TEARDOWN with it when it was

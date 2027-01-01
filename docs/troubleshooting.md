@@ -221,7 +221,8 @@ kernel for about one round trip after the last send, so cancelling a healthy
 sender there will usually lose what the kernel had not yet sent. To give the
 receiver time to take everything, end the sender without a cancel: `finish()`,
 or `flush()` then `close()`. The close then waits for the receiver: up to twice
-the round trip (250 ms to 5 s), counted over `tcps://` from the last bytes
+the round trip (250 ms to 5 s; 250 ms on Android), counted over `tcps://` from
+the last bytes
 the kernel took, and 5 s at most in all. Those 5 s do not count the sends
 `finish()` or `flush()` makes before the close, which a slow receiver holds
 longer. A receiver that takes nothing for that
@@ -241,7 +242,8 @@ avoid the loss: read to the end of the stream before writing, or write nothing.
 The receiver is slow, stalled, or keeps its socket open after the sender's
 end. An ordinary close of a `tcp://` or `tcps://` sender waits for the
 receiver to take what was sent and to end its side, up to twice the
-connection's round trip (250 ms to 5 s), so that data the receiver sends
+connection's round trip (250 ms to 5 s; 250 ms on Android), so that data the
+receiver sends
 meanwhile does not reset the connection. Over `tcps://` that bound counts
 from the last bytes the kernel took, so a receiver that still reads slowly
 holds the close longer, 5 s at most in all. A receiver that reads the
@@ -269,7 +271,8 @@ before it leaves the sender with data nobody takes.
 **`finish()` fails with a receiver that is healthy but slow**
 
 Over `srt://`, `udp://` and `rist://` an end takes 5 s at most by default (over
-`srt://` up to 1 s more). Give it what your slowest receiver needs for the data
+`srt://` up to 1 s more; a managed sender's connection that is still taking the
+gap buffer then is closed with its own linger on top). Give it what your slowest receiver needs for the data
 that is still on its way: over `srt://` a longer
 `linger=<seconds>`, which a managed sender opened from a URL follows too. In
 Rust a managed transport has `ManagedTransport::with_end_timeout`.

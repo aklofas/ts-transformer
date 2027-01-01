@@ -126,11 +126,11 @@ const EXIT_SETTLE_MS: u64 = 250;
 /// after every non-daemon thread was joined and before interpreter
 /// finalisation. Read by [`allow_threads_parking`] and [`exiting`] on
 /// worker threads: once set, a thread that would re-take the GIL parks
-/// instead (bounded by [`EXIT_PARK_MAX`]). CPython 3.12 `pthread_exit`s a thread re-acquiring
-/// the GIL during finalisation; that forced unwind crosses PyO3's
-/// `catch_unwind` trampoline and glibc aborts the process ("FATAL:
-/// exception not rethrown", exit 134). Parking is what CPython 3.14 does
-/// to daemon threads itself; `exit_group` reaps the parked thread.
+/// instead (bounded by [`EXIT_PARK_MAX`]). CPython before 3.14 `pthread_exit`s a
+/// thread re-acquiring the GIL during finalisation, a forced unwind that would
+/// cross PyO3's `catch_unwind` trampoline and make glibc abort the process.
+/// The PyO3 in use (0.30.1) hangs such a thread for ever instead, as CPython
+/// 3.14 does itself; `exit_group` reaps a hung or parked thread.
 static INTERPRETER_EXITING: AtomicBool = AtomicBool::new(false);
 /// The thread that ran the exit hook (the main thread): it is finalising
 /// the interpreter and must keep running.
@@ -148,8 +148,8 @@ pub(crate) fn exiting() -> bool {
 /// returned after the exit hook ran, before letting it re-take the GIL.
 ///
 /// - If finalisation already began, the process is gone long before this
-///   (`exit_group` reaps the parked thread), so the abort race is closed in
-///   practice.
+///   (`exit_group` reaps the parked thread), so the thread does not re-take
+///   the GIL during it.
 /// - If the process is still alive after it, something is waiting for this
 ///   worker — an `atexit` handler registered before `import tstrans` (it
 ///   runs after the hook) joining it — so the thread returns, the call
@@ -431,7 +431,7 @@ pub(crate) fn fire_cancel_sources_at_exit(py: Python<'_>) -> usize {
         // and `exiting()` when the flag flipped: they re-take the GIL, and
         // holding here with the GIL released lets them raise and leave
         // their Python frames while the interpreter is still alive, instead
-        // of finalisation aborting them (exit 134). Bounded and paid once,
+        // of finalisation hanging them for ever. Bounded and paid once,
         // at exit, only when a shell was actually left open.
         std::thread::sleep(std::time::Duration::from_millis(EXIT_SETTLE_MS));
     });

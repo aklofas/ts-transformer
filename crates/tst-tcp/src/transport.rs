@@ -100,7 +100,10 @@ impl InnerStream {
 ///   attempt) — the *next* call then returns `ExplicitClose`;
 /// - a send that has already committed a partial prefix keeps writing the
 ///   remainder and observes the flag after each write that leaves some of
-///   it, so within about one ~100 ms write-timeout tick, returning
+///   it, so within about one ~100 ms write-timeout tick over `tcp://`. Over
+///   `tcps://` TLS first writes the records it holds and then looks for bytes
+///   from the peer, which takes about two ticks when the peer does nothing and
+///   longer while it takes a little in every tick. The send returns
 ///   `ExplicitClose` (the prefix stays on the wire; the transport is dead);
 /// - an accepted `tcps://` transport's first send drives the lazy TLS server
 ///   handshake one socket step at a time and re-reads the flag between
@@ -773,7 +776,8 @@ impl Transport for TcpTransport {
     /// out its bound: the kernel goes on sending them, and a receiver that
     /// sends data after the close loses them to a reset nobody reports.
     ///
-    /// On Linux and Android the number is the kernel's count of bytes it had
+    /// For TLS records the number is the bytes of those records. For the
+    /// rest, on Linux and Android, it is the kernel's count of bytes it had
     /// not sent. Bytes the receiver had acknowledged but not read are lost
     /// to its reset too; they are not counted, and a reset that loses only
     /// those is not reported. macOS and Windows give no count: there a reset
