@@ -88,8 +88,8 @@ const TS_SYNC_BYTE: u8 = 0x47;
 /// [`Self::pause`]. A sender shell over a push closes its transport when
 /// it is finished and also when it is dropped unfinished, so both wait
 /// that way. `MuxSender::close` does not: it sets the cancel first, so
-/// over a push it drops what is queued and waits for nothing. End a push
-/// under a `MuxSender` without loss with `MuxSender::finish`. A plain
+/// over a push it drops what is queued and waits for nothing. To have the
+/// queue written, end a push under a `MuxSender` with `MuxSender::finish`. A plain
 /// `Sender` has no such pair: in Rust its `close` sets no cancel and
 /// waits as its drop does.
 /// Dropping the push itself does not wait for the queue: it sets the
