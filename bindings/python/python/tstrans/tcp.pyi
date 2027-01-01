@@ -130,7 +130,9 @@ class Transport:
     parked in ``recv()`` leaves only after that ``recv()`` has returned, so
     do not park a ``recv()`` for an answer to a request that is still to be
     sent. ``cancel_handle()`` and ``peer_addr()`` never wait for a parked
-    call; ``close()`` ends it first, within about 100 ms.
+    call; ``close()`` ends it first, within about 100 ms (a ``tcps://``
+    ``send()`` can take longer: TLS first tries to write the records it
+    holds).
 
     Construct via
     ``Transport.builder().url("tcp://host:port").build()``, or obtain

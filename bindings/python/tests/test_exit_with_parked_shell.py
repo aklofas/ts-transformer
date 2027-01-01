@@ -135,9 +135,9 @@ def test_exit_is_clean_with_a_listener_parked_in_accept() -> None:
     exits; the subprocess deadline is the failure mode."""
     r = _run(PARKED_LISTENER, what=" with a listener parked in accept()")
     assert "PARKED" in r.stdout, r.stderr
-    # 0 = clean. 124 would be the old hang; 134 (SIGABRT) is the woken
-    # thread losing its race with finalisation, which the settle window in
-    # `fire_cancel_sources_at_exit` exists to prevent.
+    # 0 = clean. 124 would be the old hang; 134 (SIGABRT) was the woken
+    # thread losing its race with finalisation, before the settle window in
+    # `fire_cancel_sources_at_exit` and a PyO3 that hangs such a thread.
     assert r.returncode == 0, f"exit={r.returncode}\n{r.stdout}\n{r.stderr}"
 
 

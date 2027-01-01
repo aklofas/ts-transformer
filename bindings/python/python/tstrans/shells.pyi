@@ -310,7 +310,8 @@ class Sender:
         the rest, on Linux and Android, the bytes the sender's kernel had not yet
         sent; bytes the receiver had acknowledged but not read are not
         counted, and a reset that loses only those raises nothing. macOS and
-        Windows give no count: there a reset during the close raises
+        Windows give no count: there a reset during the close, or a
+        receiver that kept sending past that limit, raises
         ``BROKEN`` whenever the last send met a full send buffer, also when
         the receiver had read everything."""
     def is_alive(self) -> bool: ...
