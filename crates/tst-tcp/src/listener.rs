@@ -93,11 +93,10 @@ impl TcpListener {
             .parse()
             .map_err(|_| TcpError::Url(crate::url::listener_host_rejection()))?;
         let bind_addr = SocketAddr::new(ip, parsed.port);
-        let mut listener = Self::bind(bind_addr)?;
-        listener.config = parsed.config.clone();
 
+        // Before the bind: a `tcps://` listener that cannot serve opens no socket.
         #[cfg(feature = "tls")]
-        if parsed.tls {
+        let tls_config = if parsed.tls {
             let cert = parsed.config.cert.as_deref().ok_or_else(|| {
                 TcpError::InvalidConfig("tcps:// listener requires ?cert=path".into())
             })?;
@@ -106,7 +105,16 @@ impl TcpListener {
             })?;
             let server_cfg = tst_core::net::tls::load_server_config(cert, key)
                 .map_err(crate::tls::tls_load_error)?;
-            listener.tls_config = Some(Arc::new(server_cfg));
+            Some(Arc::new(server_cfg))
+        } else {
+            None
+        };
+
+        let mut listener = Self::bind(bind_addr)?;
+        listener.config = parsed.config.clone();
+        #[cfg(feature = "tls")]
+        {
+            listener.tls_config = tls_config;
         }
 
         Ok(listener)
@@ -272,6 +280,44 @@ mod tests {
         let url = format!("tcps://127.0.0.1:{port}?listen=1");
         let r = crate::TcpListenerBuilder::from_url(&url).unwrap().build();
         assert!(matches!(r, Err(TcpError::TlsDisabled)), "{:?}", r.map(drop));
+    }
+
+    /// A `tcps://` listener without a usable certificate and key is refused
+    /// before it binds: on a port in use the caller reads the refusal, not
+    /// the bind's error, so no socket was opened for it.
+    #[cfg(feature = "tls")]
+    #[test]
+    fn a_tcps_listener_without_its_certificate_is_refused_before_any_bind_loopback() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("absent.pem");
+        let absent = absent.display();
+        let build = |query: &str| {
+            let url = format!("tcps://127.0.0.1:{port}?listen=1{query}");
+            crate::TcpListenerBuilder::from_url(&url).unwrap().build()
+        };
+
+        match build("") {
+            Err(TcpError::InvalidConfig(m)) => {
+                assert_eq!(m, "tcps:// listener requires ?cert=path");
+            }
+            r => panic!("no cert on a port in use: {:?}", r.map(drop)),
+        }
+        match build(&format!("&cert={absent}")) {
+            Err(TcpError::InvalidConfig(m)) => {
+                assert_eq!(m, "tcps:// listener requires ?key=path");
+            }
+            r => panic!("no key on a port in use: {:?}", r.map(drop)),
+        }
+        match build(&format!("&cert={absent}&key={absent}")) {
+            Err(TcpError::Io(e)) => assert_eq!(
+                e.kind(),
+                std::io::ErrorKind::NotFound,
+                "an absent cert file on a port in use: {e:?}"
+            ),
+            r => panic!("an absent cert file on a port in use: {:?}", r.map(drop)),
+        }
     }
 
     #[test]
