@@ -32,13 +32,15 @@ use std::time::Duration;
 /// the close. The server resets the connection when the client takes nothing
 /// for `write_timeout` or less than `min_send_rate` over one, sends more than
 /// 64 KiB, the network reports the connection gone, or the server stops, or,
-/// at the cap, once the client has taken nothing for 3 s (half of
-/// `write_timeout` when shorter) and a newcomer of another source takes its
-/// place (see `max_connections`). A client still reading gets every byte
-/// unless one of these ends it, and the kernel never holds unsent bytes for
-/// more connections than the cap. On Windows the server's stop closes in order
-/// a connection whose client has taken every byte and is still read, its side
-/// being shut by then. The server counts the bytes its kernel holds on Linux,
+/// at the cap on Linux and macOS, once the client has taken nothing for 3 s
+/// (half of `write_timeout` when shorter) and a newcomer of another source
+/// takes its place (see `max_connections`). A client still reading gets every
+/// byte unless one of these ends it. On Linux and macOS a connection gives its
+/// place back only when the kernel holds no unsent bytes for it, or with a
+/// reset, which discards them. On Windows that rests on the system's TCP
+/// statistics, which have not been verified on a path that loses packets. The
+/// server's stop closes in order, on Windows, a connection whose client has
+/// taken every byte and is still read, its side being shut by then. The server counts the bytes its kernel holds on Linux,
 /// macOS and Windows 10, version 1703 or later. Where it cannot, the client's
 /// end of its side ends the wait with a close, so a client that ends its side
 /// and reads nothing leaves its bytes in the kernel, and a client still

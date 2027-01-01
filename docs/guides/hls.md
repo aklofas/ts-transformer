@@ -542,9 +542,9 @@ waits for the end of the connection sees it up to 50 ms after the last byte.
 The client gets every byte, in order, unless it is reset: when it takes
 nothing for `write_timeout`, takes less than `min_send_rate` over one, sends
 more than 64 KiB after the end, the network reports the connection gone, or
-the server stops, or, at the cap, once it has taken nothing for 3 s (half of
-`write_timeout` when shorter) and a newcomer of another source takes its place
-(see "The cap and eviction"). Once the client has taken every byte the server
+the server stops, or, at the cap on Linux and macOS, once it has taken nothing
+for 3 s (half of `write_timeout` when shorter) and a newcomer of another source
+takes its place (see "The cap and eviction"). Once the client has taken every byte the server
 closes the connection: at once when the client has ended its side; otherwise
 it goes on reading and discarding what the client sends, within the same
 64 KiB, until the client ends its side or 250 ms have passed, and then closes.

@@ -403,7 +403,7 @@ bind URL takes no query.
 | `cert` | Server certificate | PEM file path; an `hlss` publisher | `hls(s)` |
 | `cors_origin` | `Access-Control-Allow-Origin` value; unset sends no CORS header | origin or `*` | `hls(s)` |
 | `key` | Server private key | PEM file path; an `hlss` publisher | `hls(s)` |
-| `max_connections` | Connections served at once; at the cap a newcomer takes the place of an idle one or, failing that, of a stalled one of another client address, or is closed at once | count | `hls(s)` |
+| `max_connections` | Connections served at once; at the cap a newcomer takes the place of an idle one or, failing that, of a stalled one of another client source (an IPv4 address or an IPv6 /64), or is closed at once | count | `hls(s)` |
 | `max_header_bytes` | Largest request head; a larger one is answered 431 | bytes with the `K`/`M` forms, at most 64K | `hls(s)` |
 | `max_headers` | Most header lines in one request; more are answered 431 | count, at most 1024 | `hls(s)` |
 | `min_send_rate` | A client that takes less over each write_timeout while a response is sent is reset; 0 turns it off | bytes a second with the `K`/`M` forms | `hls(s)` |
