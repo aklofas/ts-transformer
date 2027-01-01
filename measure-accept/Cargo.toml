@@ -3,14 +3,28 @@ name = "measure-accept"
 version = "0.0.0"
 edition = "2024"
 publish = false
+default-run = "measure-accept"
 
 # Apart from the repository's workspace, so none of its C libraries is built.
 [workspace]
 
 [dependencies]
 mio = { version = "=1.2.4", features = ["net", "os-poll"] }
-socket2 = "=0.6.5"
+socket2 = { version = "=0.6.5", features = ["all"] }
 tokio = { version = "=1.54.1", features = ["net", "rt", "time"] }
+tst-tcp = { path = "../crates/tst-tcp" }
+tst-webrtc = { path = "../crates/tst-webrtc" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
+
+# What the repository ships with.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# What a consumer's own build uses when it sets nothing.
+[profile.release-default]
+inherits = "release"
+lto = false
+codegen-units = 16

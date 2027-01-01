@@ -16,7 +16,7 @@ jobs:
   measure:
     name: measure (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -47,15 +47,34 @@ jobs:
       - name: Build
         run: |
           rustc -vV
-          cargo build
-          cargo build --release
-          cargo tree --depth 1
+          cargo build --locked --bin servers
+          cargo build --locked --release --bin servers
+          cargo build --locked --profile release-default --bin servers
 
-      # What a library leaves in an address the kernel did not write can
-      # differ with the optimiser, so both builds are run.
-      - name: Measure, debug build
-        run: cargo run
+      # What std finds in an address the kernel did not write is what the
+      # stack held, which differs with the optimiser: every build is run.
+      - name: The servers, debug build
+        run: cargo run --locked --bin servers
 
-      - name: Measure, release build
+      - name: The servers, the repository's release build
         if: ${{ !cancelled() }}
-        run: cargo run --release
+        run: cargo run --locked --release --bin servers
+
+      - name: The servers, a default release build
+        if: ${{ !cancelled() }}
+        run: cargo run --locked --profile release-default --bin servers
+
+      - name: std alone
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        run: |
+          rustup toolchain install stable nightly --profile minimal --no-self-update
+          for toolchain in "$RUSTUP_TOOLCHAIN" stable nightly; do
+            rustc "+$toolchain" -V
+            for level in 0 1 2 3; do
+              rustc "+$toolchain" --edition 2024 -C opt-level=$level -o minimal minimal.rs
+              code=0
+              ./minimal > minimal.txt 2>&1 || code=$?
+              echo "ALONE $toolchain opt-level=$level exit=$code lines=$(wc -l < minimal.txt)"
+              tail -n 4 minimal.txt
+            done
+          done
