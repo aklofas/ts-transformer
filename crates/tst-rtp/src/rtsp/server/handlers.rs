@@ -3477,4 +3477,17 @@ mod tests {
         let wanted = SocketAddr::V6(std::net::SocketAddrV6::new(ip, 5004, 0, 3));
         assert_eq!(target, wanted, "the target is {target}, not {wanted}");
     }
+
+    /// Only a scoped peer has a scope id to keep: a global IPv6 peer and an
+    /// IPv4-mapped one have none, and the target gets none.
+    #[test]
+    fn compute_udp_play_target_adds_no_ipv6_scope_id() {
+        for ip in ["2001:db8::5", "::ffff:10.0.0.5"] {
+            let ip = ip.parse().unwrap();
+            let peer = std::net::SocketAddrV6::new(ip, 40000, 0, 0);
+            let target = compute_udp_play_target(peer.into(), 5004);
+            let wanted = SocketAddr::V6(std::net::SocketAddrV6::new(ip, 5004, 0, 0));
+            assert_eq!(target, wanted, "the target is {target}, not {wanted}");
+        }
+    }
 }
