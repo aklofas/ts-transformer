@@ -620,11 +620,18 @@ fn take_place(
 }
 
 /// Whether a failed `accept` failed for the one connection it was taking (a
-/// connection reset or aborted while it waited, a network error Linux
-/// passes on from it, a signal): the next `accept` is tried at once. Any
-/// other failure, such as running out of descriptors or memory, waits.
+/// connection reset or aborted while it waited, one that came out of the
+/// queue without an address, a network error Linux passes on from it, a
+/// signal): the next `accept` is tried at once. Any other failure, such as
+/// running out of descriptors or memory, waits.
 fn one_connection_failed(e: &io::Error) -> bool {
     use io::ErrorKind::*;
+    // macOS hands out a connection reset in an IPv6 listener's queue
+    // without an address. That error is made above the system and has no
+    // code of its own; a listening socket's lasting `EINVAL` has one.
+    if e.kind() == InvalidInput && e.raw_os_error().is_none() {
+        return true;
+    }
     // The rest of the network errors accept(2) lists for TCP, which have
     // no kind of their own.
     #[cfg(target_os = "linux")]
@@ -2171,6 +2178,29 @@ mod tests {
             assert!(!one_connection_failed(&e), "{e}");
         }
         assert!(!one_connection_failed(&io::Error::other("unknown")));
+    }
+
+    /// As accept answers on macOS for a connection reset in an IPv6
+    /// listener's queue: `InvalidInput` with no system code. That
+    /// connection is gone. `EINVAL` from the listening socket itself has
+    /// the same kind, and lasts: it is told apart by its system code.
+    #[test]
+    fn a_connection_accepted_without_an_address_is_retried_at_once() {
+        let no_address: io::Error = io::ErrorKind::InvalidInput.into();
+        assert_eq!(no_address.raw_os_error(), None);
+        assert!(one_connection_failed(&no_address), "{no_address}");
+        #[cfg(unix)]
+        let einval = libc::EINVAL;
+        // WSAEINVAL
+        #[cfg(windows)]
+        let einval = 10022;
+        let lasting = io::Error::from_raw_os_error(einval);
+        assert_eq!(
+            lasting.kind(),
+            io::ErrorKind::InvalidInput,
+            "the row's precondition is not met: the system's code {einval} reads {lasting}"
+        );
+        assert!(!one_connection_failed(&lasting), "{lasting}");
     }
 
     #[test]
