@@ -92,9 +92,10 @@ pub struct HttpLimits {
     /// byte takes the place of one, the oldest, and the others keep theirs
     /// (measured on Linux, on loopback, by the server's own count of its open
     /// sockets, in a test build that marked every connection at the cap as
-    /// such a one and then connected as many newcomers: one more than the cap
-    /// at caps of 100 to 1 600; where the newcomers came right behind those
-    /// connections, up to 2 more at 256 and 400, 5 at 800 and 14 at 1 600).
+    /// such a one and then connected as many newcomers: 1 over the cap at caps
+    /// of 100 to 1 600; where the newcomers came right behind those
+    /// connections, up to 2 over the cap at 256 and 400, 5 over it at 800 and
+    /// 14 over it at 1 600).
     /// Clients that connect faster than the server takes them wait,
     /// unaccepted, in the listen queue. A connection that waits there is
     /// not the server's yet: no limit here applies to it, no statistic counts
