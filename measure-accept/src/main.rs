@@ -7,6 +7,8 @@ mod classify;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const ROUNDS: usize = 50;
@@ -171,9 +173,15 @@ fn accepted((stream, from): (TcpStream, SocketAddr)) -> Accepted {
 
 struct Std(TcpListener);
 
+/// std asserts on an address the kernel did not write: a panic is an answer.
+fn std_once(l: &TcpListener) -> Answer {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l.accept().map(accepted)))
+        .unwrap_or_else(|_| Err(io::Error::other("std PANICKED in accept")))
+}
+
 impl Listen for Std {
     fn accept(&mut self, within: Duration) -> Option<Answer> {
-        poll_accept(within, || self.0.accept().map(accepted))
+        poll_accept(within, || std_once(&self.0))
     }
 }
 
@@ -403,107 +411,132 @@ fn run(
     }
 }
 
+/// How far a race has come, for when it stands still.
+#[derive(Default)]
+struct Progress {
+    step: Mutex<&'static str>,
+    seen: Mutex<BTreeMap<String, usize>>,
+    connected: AtomicUsize,
+    not_connected: AtomicUsize,
+    clients_done: AtomicUsize,
+}
+
+impl Progress {
+    fn step(&self, step: &'static str) {
+        *self.step.lock().unwrap() = step;
+    }
+}
+
 /// Many clients connect and reset at once while the other side accepts
 /// without a pause, so that a reset also lands while an accept is under way.
-fn racing(
+/// On a thread of its own, left behind if it stands still.
+fn racing<A: FnMut() -> Option<Answer> + 'static>(
     library: &str,
     family: Family,
-    mut accept: impl FnMut(&TcpListener) -> Option<Answer>,
-    errors: &mut Errors,
+    make: impl FnOnce(TcpListener) -> A + Send + 'static,
 ) {
     const THREADS: usize = 4;
-    const EACH: usize = 5000;
+    const EACH: usize = 2000;
     let (l, to) = family.listen();
-    let clients: Vec<_> = (0..THREADS)
-        .map(|_| {
-            std::thread::spawn(move || {
-                let end = Instant::now() + Duration::from_secs(20);
-                let (mut made, mut refused) = (0, 0);
-                while made + refused < EACH && Instant::now() < end {
-                    match TcpStream::connect_timeout(&to, Duration::from_secs(5)) {
-                        Ok(c) => {
-                            // The other side may have closed it already.
-                            let _ = socket2::SockRef::from(&c).set_linger(Some(Duration::ZERO));
-                            made += 1;
-                        }
-                        Err(_) => refused += 1,
-                    }
-                }
-                (made, refused)
-            })
-        })
-        .collect();
-    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-    // Ends one second after the last client, when nothing is left to accept.
-    let mut idle_since = None;
-    let begun = Instant::now();
-    loop {
-        if begun.elapsed() > Duration::from_secs(40) {
-            println!("  CUT at 40 s, answers so far: {}", seen.values().sum::<usize>());
-            println!(
-                "  clients done: {}",
-                clients.iter().filter(|c| c.is_finished()).count()
-            );
-            break;
-        }
-        let Some(answer) = accept(&l) else {
-            if clients.iter().all(|c| c.is_finished()) {
-                let since = *idle_since.get_or_insert_with(Instant::now);
-                if since.elapsed() > Duration::from_secs(1) {
+    let progress = Arc::new(Progress::default());
+    for _ in 0..THREADS {
+        let p = progress.clone();
+        std::thread::spawn(move || {
+            let end = Instant::now() + Duration::from_secs(10);
+            for _ in 0..EACH {
+                if Instant::now() > end {
                     break;
                 }
-            }
-            continue;
-        };
-        note_class(&answer, errors);
-        let line = match answer {
-            Err(e) => format!("accept Err({})", error(&e)),
-            Ok(a) => {
-                let from = match a.from {
-                    Err(raw) => raw,
-                    Ok(at) if at.ip().to_canonical() == to.ip() => "a client's ip".into(),
-                    Ok(at) => format!("ANOTHER ip {}", at.ip()),
-                };
-                match a.stream.peer_addr() {
-                    Ok(_) => format!("accept Ok with {from}; peer_addr() Ok"),
-                    Err(e) => format!("accept Ok with {from}; peer_addr() Err({})", error(&e)),
+                match TcpStream::connect_timeout(&to, Duration::from_secs(5)) {
+                    Ok(c) => {
+                        // The other side may have closed it already.
+                        let _ = socket2::SockRef::from(&c).set_linger(Some(Duration::ZERO));
+                        p.connected.fetch_add(1, Relaxed);
+                    }
+                    Err(_) => _ = p.not_connected.fetch_add(1, Relaxed),
                 }
             }
-        };
-        *seen.entry(line).or_default() += 1;
+            p.clients_done.fetch_add(1, Relaxed);
+        });
     }
-    let (mut made, mut refused) = (0, 0);
-    // One that is stuck is left behind.
-    for c in clients.into_iter().filter(|c| c.is_finished()) {
-        let (m, r) = c.join().expect("a client");
-        made += m;
-        refused += r;
+    let p = progress.clone();
+    let server = std::thread::spawn(move || {
+        let mut errors = Errors::new();
+        let mut accept = make(l);
+        // Ends one second after the last client, with nothing left to accept.
+        let mut idle_since: Option<Instant> = None;
+        loop {
+            p.step("accept");
+            let Some(answer) = accept() else {
+                if p.clients_done.load(Relaxed) == THREADS
+                    && idle_since.get_or_insert_with(Instant::now).elapsed()
+                        > Duration::from_secs(1)
+                {
+                    return errors;
+                }
+                continue;
+            };
+            note_class(&answer, &mut errors);
+            let line = match answer {
+                Err(e) => format!("accept Err({})", error(&e)),
+                Ok(a) => {
+                    let from = match a.from {
+                        Err(raw) => raw,
+                        Ok(at) if at.ip().to_canonical() == to.ip() => "a client's ip".into(),
+                        Ok(at) => format!("ANOTHER ip {}", at.ip()),
+                    };
+                    p.step("peer_addr");
+                    let peer = a.stream.peer_addr();
+                    p.step("drop of the accepted socket");
+                    drop(a.stream);
+                    match peer {
+                        Ok(_) => format!("accept Ok with {from}; peer_addr() Ok"),
+                        Err(e) => format!("accept Ok with {from}; peer_addr() Err({})", error(&e)),
+                    }
+                }
+            };
+            *p.seen.lock().unwrap().entry(line).or_default() += 1;
+        }
+    });
+    let begun = Instant::now();
+    while !server.is_finished() && begun.elapsed() < Duration::from_secs(25) {
+        std::thread::sleep(Duration::from_millis(50));
     }
-    println!("{library} over {} | (g) {THREADS} clients connect and reset without a pause", family.name());
-    println!("  {made} connected, {refused} could not connect");
-    for (line, count) in seen {
+    println!(
+        "{library} over {} | (g) {THREADS} clients connect and reset without a pause",
+        family.name()
+    );
+    println!(
+        "  {} connected, {} could not connect",
+        progress.connected.load(Relaxed),
+        progress.not_connected.load(Relaxed)
+    );
+    for (line, count) in progress.seen.lock().unwrap().iter() {
         println!("  {count:5} x {line}");
+    }
+    if server.is_finished() {
+        classes(library, &server.join().expect("the accepting side"));
+    } else {
+        println!(
+            "  STANDS STILL after {:?} in: {}; clients done: {}",
+            begun.elapsed(),
+            progress.step.lock().unwrap(),
+            progress.clients_done.load(Relaxed)
+        );
     }
 }
 
 fn race_all() {
     for family in Family::ALL {
         #[cfg(unix)]
-        {
-            let mut errors = Errors::new();
-            let once = |l: &TcpListener| bare_once(l, Duration::ZERO);
-            racing("accept(2)", family, once, &mut errors);
-            classes("accept(2)", &errors);
-        }
-        let mut errors = Errors::new();
-        let mut tokio = None;
-        let once = |l: &TcpListener| {
-            tokio
-                .get_or_insert_with(|| Tokio::new(l.try_clone().expect("a second handle")))
-                .accept(Duration::from_millis(100))
-        };
-        racing("tokio", family, once, &mut errors);
-        classes("tokio", &errors);
+        racing("accept(2)", family, |l| move || bare_once(&l, Duration::ZERO));
+        racing("std", family, |l| {
+            move || poll_accept(Duration::ZERO, || std_once(&l))
+        });
+        racing("tokio", family, |l| {
+            let mut l = Tokio::new(l);
+            move || l.accept(Duration::from_millis(100))
+        });
     }
 }
 
@@ -568,8 +601,8 @@ fn waiting(family: Family, errors: &mut Errors) {
 
 fn main() {
     std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(420));
-        println!("HUNG: the measurement did not end within 420 s");
+        std::thread::sleep(Duration::from_secs(500));
+        println!("HUNG: the measurement did not end within 500 s");
         std::process::exit(2);
     });
 
