@@ -494,29 +494,29 @@ impl Held {
             .max()
     }
 
-    /// Frees the places of connections the server has ended whose clients
-    /// have taken every byte ([`Activity::ended_and_taken`]), and closes
-    /// them. A linger looks at the kernel's count only every
-    /// [`LINGER_POLL`] and then reads on for up to [`LINGER_READ_ON`], so a
-    /// newcomer at the cap would otherwise be refused a place about to be
-    /// freed, as when a client reads its whole response and connects again
-    /// at once. Whether it freed any.
+    /// Frees the place of one connection the server has ended whose client
+    /// has taken every byte ([`Activity::ended_and_taken`]), and closes it:
+    /// the oldest, as a newcomer needs one place, and every other such
+    /// connection is read on for the rest of its [`LINGER_READ_ON`]. A
+    /// linger looks at the kernel's count only every [`LINGER_POLL`] and
+    /// then reads on for up to [`LINGER_READ_ON`], so a newcomer at the cap
+    /// would otherwise be refused a place about to be freed, as when a
+    /// client reads its whole response and connects again at once. Whether
+    /// it freed one.
     fn free_taken(&mut self) -> bool {
-        let mut freed = false;
-        let mut at = 0;
-        while at < self.list.len() {
-            if !self.list[at].activity.ended_and_taken() {
-                at += 1;
-                continue;
-            }
-            if let Some(holder) = self.remove(at) {
-                unpoisoned(&holder.place).take();
-                // Its socket goes with its place: the linger ends now.
-                holder.activity.evict.cancel();
-                freed = true;
-            }
-        }
-        freed
+        let taken = |holder: &Arc<Holder>| holder.activity.ended_and_taken();
+        let Some(holder) = self
+            .list
+            .iter()
+            .position(taken)
+            .and_then(|at| self.remove(at))
+        else {
+            return false;
+        };
+        unpoisoned(&holder.place).take();
+        // Its socket goes with its place: the linger ends now.
+        holder.activity.evict.cancel();
+        true
     }
 
     /// Notes what each client has taken ([`Activity::note_taken`]).
@@ -4196,6 +4196,80 @@ mod tests {
                     began.elapsed()
                 );
                 assert_held_to_the_cap(&mut guard, windows, later);
+            });
+        }
+    }
+
+    /// [`StallGuard::linger_on`] for a client that has taken every byte:
+    /// how long it went on.
+    async fn read_on_for(guard: &mut StallGuard, windows: bool) -> Duration {
+        let began = Instant::now();
+        guard.linger_on(windows, |_| Some(0)).await;
+        began.elapsed()
+    }
+
+    /// A newcomer at the cap needs one place. Of three connections that are
+    /// still read, their clients having taken every byte, it takes the
+    /// place of the oldest and ends that one's reading alone: the other two
+    /// are read for the whole of `LINGER_READ_ON` and keep their places.
+    #[test]
+    fn a_newcomer_at_the_cap_ends_the_reading_on_of_one_connection_only() {
+        let source = Source::of("192.0.2.1".parse().unwrap());
+        for windows in [false, true] {
+            on_a_paused_runtime(async {
+                let places = Arc::new(Semaphore::new(3));
+                let mut held = Held::default();
+                let mut conns = Vec::new();
+                for _ in 0..3 {
+                    // The client stays open, so its connection is read on.
+                    let (guard, client) = lingering_guard().await;
+                    held.join(Arc::clone(&guard.activity), source, admit(&places));
+                    conns.push((guard, client));
+                }
+                let [(oldest, _), (second, _), (third, _)] = &mut conns[..] else {
+                    unreachable!("three connections");
+                };
+                let newcomer = async {
+                    tokio::time::sleep(LINGER_READ_ON / 2).await;
+                    let read_on = |h: &&Arc<Holder>| h.activity.read_on.load(Ordering::Relaxed);
+                    let reading = held.list.iter().filter(read_on).count();
+                    let freed = held.free_taken();
+                    (reading, freed, places.available_permits(), held.list.len())
+                };
+                let (took, took_second, took_third, seen) = tokio::join!(
+                    read_on_for(oldest, windows),
+                    read_on_for(second, windows),
+                    read_on_for(third, windows),
+                    newcomer
+                );
+                let (reading, freed, free, holding) = seen;
+                assert_eq!(
+                    reading, 3,
+                    "windows={windows}: the row's precondition is not met: {reading} of the \
+                     three connections were read on when the newcomer came"
+                );
+                assert_eq!(
+                    (freed, free, holding),
+                    (true, 1, 2),
+                    "windows={windows}: whether the newcomer freed a place, the places free \
+                     after it, the connections that still hold one"
+                );
+                assert!(
+                    took >= LINGER_READ_ON / 2 && took < LINGER_READ_ON,
+                    "windows={windows}: the oldest connection's linger ended after {took:?}"
+                );
+                for took in [took_second, took_third] {
+                    assert!(
+                        took >= LINGER_READ_ON && took < LINGER_READ_ON + Duration::from_millis(10),
+                        "windows={windows}: the linger of a connection whose place the \
+                         newcomer did not need ended after {took:?} (the oldest's after \
+                         {:?})",
+                        LINGER_READ_ON / 2
+                    );
+                }
+                for (guard, _) in &mut conns {
+                    assert!(matches!(guard.ending(), Ending::Close), "windows={windows}");
+                }
             });
         }
     }
