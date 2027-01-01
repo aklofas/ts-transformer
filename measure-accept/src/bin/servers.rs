@@ -334,6 +334,78 @@ fn other_ways() {
     }
 }
 
+/// Leaves `byte` on the stack where the next call's frames will be.
+#[inline(never)]
+fn leave_on_the_stack(byte: u8) {
+    std::hint::black_box([byte; 16384]);
+}
+
+/// An ordinary connection and a reset one both wait before the first call;
+/// the calls then follow each other with nothing, or with `byte` left on the
+/// stack, between them. A third, ordinary connection is asked for last.
+fn two_queued(
+    row: &str,
+    to: SocketAddr,
+    byte: Option<u8>,
+    mut accept: impl FnMut() -> Result<(), String>,
+) {
+    let mut seen = Tally::default();
+    for _ in 0..ROUNDS {
+        let good = connect(to).expect("connects");
+        reset(connect(to).expect("connects"));
+        std::thread::sleep(SETTLE);
+        let first = accept();
+        let second = catch_unwind(AssertUnwindSafe(|| {
+            if let Some(byte) = byte {
+                leave_on_the_stack(byte);
+            }
+            accept()
+        }));
+        let second = match second {
+            Ok(r) => format!("{r:?}"),
+            Err(_) => format!("PANIC {}", panics().join(" | ")),
+        };
+        let next = connect(to).expect("connects");
+        std::thread::sleep(SETTLE);
+        let third = accept();
+        drop((good, next));
+        seen.add(format!("first {first:?}; reset one: {second}; the next: {third:?}"));
+    }
+    seen.print(row);
+}
+
+fn two_queued_rows() {
+    for place in PLACES {
+        // 30 is macOS's AF_INET6, 2 AF_INET; 0 is no family.
+        for byte in [None, Some(30), Some(2), Some(0)] {
+            let l = TcpListener::bind(format!("{}:0", place.bind).parse().unwrap()).expect("bind");
+            let to = place.to(l.local_addr().unwrap().port());
+            let what = format!("{}, both queued, on the stack {byte:?}", place.name());
+            if connect(to).is_err() {
+                println!("ROW {what}\n  skipped");
+                continue;
+            }
+            l.accept_blocking().expect("the first connection");
+            two_queued(&format!("tcp listener, {what}"), to, byte, || match l.accept_blocking() {
+                Ok(_) => Ok(()),
+                Err(tst_tcp::error::TcpError::Io(e)) => Err(words(&e)),
+                Err(e) => Err(format!("{e:?}")),
+            });
+            let l = StdListener::bind(format!("{}:0", place.bind)).expect("bind");
+            let to = place.to(l.local_addr().unwrap().port());
+            two_queued(&format!("std accept, {what}"), to, byte, || {
+                l.accept().map(drop).map_err(|e| words(&e))
+            });
+            let l = StdListener::bind(format!("{}:0", place.bind)).expect("bind");
+            let to = place.to(l.local_addr().unwrap().port());
+            two_queued(&format!("socket2 accept_raw, {what}"), to, byte, || {
+                let (_, a) = socket2::SockRef::from(&l).accept_raw().map_err(|e| words(&e))?;
+                a.as_socket().map(drop).ok_or_else(|| "no address".into())
+            });
+        }
+    }
+}
+
 fn main() {
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(540));
@@ -352,8 +424,11 @@ fn main() {
         }
         PANICS.lock().unwrap().push(line);
     }));
-    tcp_rows();
-    other_ways();
+    two_queued_rows();
+    if std::env::args().any(|a| a == "all") {
+        tcp_rows();
+        other_ways();
+    }
     for place in PLACES {
         let (server, to) = whep(place);
         let reachable = connect(to).map(drop);

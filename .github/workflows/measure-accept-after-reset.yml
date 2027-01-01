@@ -72,9 +72,10 @@ jobs:
             rustc "+$toolchain" -V
             for level in 0 1 2 3; do
               rustc "+$toolchain" --edition 2024 -C opt-level=$level -o minimal minimal.rs
-              code=0
-              ./minimal > minimal.txt 2>&1 || code=$?
-              echo "ALONE $toolchain opt-level=$level exit=$code lines=$(wc -l < minimal.txt)"
-              tail -n 4 minimal.txt
+              for byte in "" 30 2 0; do
+                code=0
+                ./minimal $byte > minimal.txt 2>&1 || code=$?
+                echo "ALONE $toolchain opt-level=$level stack=${byte:-untouched} exit=$code: $(tail -n 4 minimal.txt | tr '\n' ' ')"
+              done
             done
           done
