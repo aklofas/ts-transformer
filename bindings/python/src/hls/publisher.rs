@@ -367,7 +367,9 @@ impl PyHlsPublisherBuilder {
         Ok(slf)
     }
 
-    /// Filesystem directory for `.ts` segments + `playlist.m3u8`.
+    /// Filesystem directory for `.ts` segments + `playlist.m3u8`. Give each
+    /// publisher its own: `build()` deletes every `segment_*.ts` and the
+    /// `playlist.m3u8` already in it.
     fn output_dir<'py>(mut slf: PyRefMut<'py, Self>, path: &str) -> PyResult<PyRefMut<'py, Self>> {
         let p = path.to_string();
         slf.apply(|b| {
@@ -474,7 +476,7 @@ impl PyHlsPublisherBuilder {
     /// (30 000) is far above that. `min_send_rate` is the slowest a client
     /// may take a response, in bytes a second (default 32 768; 0 turns the
     /// rule off). A client that takes less over a write timeout is reset,
-    /// while a response is sent (at the defaults one of less than about
+    /// while a response is sent (at the defaults on Linux one of less than about
     /// 0.9 MB is not judged then) and, where the server can count what the
     /// kernel holds, after the server has ended the connection.
     ///
