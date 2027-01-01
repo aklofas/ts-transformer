@@ -2475,7 +2475,8 @@ typedef struct tst_mount_stats_t {
  * - `frames_emitted`: frames emitted to PLAY readers and the application
  *   transport.
  * - `frames_dropped_app`: frames dropped because the application
- *   transport's queue was full (the application stopped reading).
+ *   transport's queue was full (the application stopped reading, or frames
+ *   came faster than it read).
  * - `frames_dropped_readers`: frames dropped across lagging PLAY readers.
  * - `aus_emitted` / `aus_dropped` / `aus_reordered`: access units of an
  *   elementary publisher muxed, dropped, and muxed with a PTS below an
@@ -3510,7 +3511,8 @@ int tst_hls_publisher_builder_basic_auth(struct TstHlsPublisherBuilder *b,
  * carry none), and a browser's preflight is answered before
  * authentication; every other request still needs the credentials of
  * `tst_hls_publisher_builder_basic_auth`. Text that is no origin makes
- * `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`.
+ * `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`, unless the
+ * built-in server is switched off: it is ignored then.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null, or
  * `TST_E_HLS_CONFIG` if `origin` is null / not valid UTF-8.
@@ -6287,8 +6289,9 @@ int tst_mux_publisher_send_subtitle(struct TstMuxPublisher *p,
  * `true` for IDR / key frames; a key frame begins a new HLS segment once
  * the open one has reached the segment duration, and that segment is
  * decodable from its first byte. Without a key frame in time another frame
- * begins one, before the open segment is 499 ms longer than that: choose the
- * GOP so that a multiple of it falls into those 499 ms.
+ * begins one, before the open segment is 499 ms longer than that: with a
+ * stream that starts on a key frame and keeps a steady frame cadence, choose
+ * the GOP so that a multiple of it falls into those 499 ms.
  *
  * Returns 0 on success, a negative `TST_E_*` code on failure.
  *
@@ -11130,8 +11133,9 @@ int tst_rtsp_publish_mount_publisher_info(const struct tst_rtsp_publish_mount_t 
  * (e.g. `"192.168.1.50"`; an interface name cannot be used there), for an
  * IPv6 group an interface name. Pass NULL to let the OS select the default
  * multicast interface. An IPv6 group works on Unix only, with or without an
- * interface. The mount's socket is built after this call has returned: with
- * an interface the system cannot use, or an IPv6 group off Unix, the call
+ * interface. An empty `iface_name`, or one with a space in it, fails the
+ * call (`TST_E_RTSP_MOUNT`). The mount's socket is built by a task the call
+ * starts and does not wait for: with an interface the system cannot use, or an IPv6 group off Unix, the call
  * still returns a handle, one error-level log line names the reason, and the
  * mount sends nothing.
  *
@@ -12031,9 +12035,8 @@ void tst_rtsp_server_builder_undelivered_timeout_ms(struct TstRtspServerBuilder 
 /**
  * Free the RTSP server handle.
  *
- * Drops the `Box<TstRtspServer>`. `tst_rtsp_server_stop` retires the
- * server; the runtime shuts down when the last reference drops, which may
- * be inside `_free` or inside a call that was still parked. If `_free` is
+ * Drops the `Box<TstRtspServer>`. After a `tst_rtsp_server_stop` that
+ * succeeded no runtime is left for `_free` to shut down. If `_free` is
  * called WITHOUT a prior `_stop`, Drop takes the hard-cancel path: it
  * closes the publish side, fires the sessions' cancel, then shuts the
  * tokio Runtime down with a 5 s budget, which drops the tasks still
@@ -12225,9 +12228,11 @@ int tst_rtsp_server_next_publisher(struct TstRtspServer *server,
  * for the same four. A `tst_rtsp_server_next_publisher` that was already
  * waiting wakes with `TST_E_CLOSED`.
  *
- * `stop` retires the server; the runtime shuts down (at most 5 s) when
- * the last reference drops, which may be inside `tst_rtsp_server_free` or
- * inside a call that was still parked.
+ * `stop` retires the server and releases its runtime, whose shutdown may
+ * take up to 5 s more inside this call. When another call still uses the
+ * server at that moment (a `tst_rtsp_server_next_publisher` that is just
+ * waking, a `tst_rtsp_server_remove_mount`), the shutdown runs inside that
+ * call instead.
  *
  * `drain_ms` is ignored: the drain is the one set with
  * `tst_rtsp_server_builder_graceful_shutdown_drain_ms`. The parameter is
@@ -13161,7 +13166,8 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * it sends what is still buffered and reports the loss it can see.
  *
  * The connection then closes in order: the close waits for the receiver
- * to take what was sent, up to twice the round trip (250 ms to 5 s),
+ * to take what was sent, up to twice the round trip (250 ms to 5 s; 250 ms on
+ * Android),
  * counted over `tcps://` from the last bytes the kernel took, and blocks
  * 5 s at most. After `tst_tcp_mux_sender_cancel`,
  * the close resets the connection instead when bytes the sender wrote
@@ -13192,8 +13198,10 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * records the receiver had not taken when the close gave up (it took
  * none for its bound, or 5 s had passed), or what the
  * kernel still held when the receiver reset the connection during the
- * close; the last-error string names the bytes. On Linux and Android
- * that is the kernel's count of bytes it had not sent: bytes the receiver
+ * close or kept sending past the close's limit (16 MiB, where a read counts
+ * as at least 1 KiB); the last-error string names the bytes. For TLS records
+ * the number is the bytes of those records; for the rest, on Linux and Android,
+ * it is the kernel's count of bytes it had not sent: bytes the receiver
  * had acknowledged but not read are not counted, and a reset that loses
  * only those returns 0. macOS and Windows give no count: there a reset
  * during the close returns `TST_E_TRANSPORT` whenever the last send met a
@@ -13720,7 +13728,8 @@ int tst_tcp_receiver_recv_ts(struct TstTcpReceiver *p,
  *
  * The connection then closes in order: the receiver reads what it takes
  * within the close's bound, then the end of the stream. The close waits
- * for it up to twice the round trip (250 ms to 5 s), counted over
+ * for it up to twice the round trip (250 ms to 5 s; 250 ms on Android),
+ * counted over
  * `tcps://` from the last bytes the kernel took, and 5 s at most in all.
  * After
  * `tst_tcp_sender_cancel`, the
