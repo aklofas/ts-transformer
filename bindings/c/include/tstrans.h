@@ -3801,9 +3801,9 @@ int tst_hls_publisher_builder_max_segment_duration_ms(struct TstHlsPublisherBuil
 /**
  * Set the slowest a client may take a response, in bytes a second
  * (default 32 768); `0` turns the rule off. A client that takes less over
- * a write timeout is reset, while a response is sent (at the defaults one
- * of less than about 0.9 MB is not judged then) and, where the server can
- * count what the kernel holds, after the server has ended the connection.
+ * a write timeout is reset, while a response is sent (at the defaults on
+ * Linux one of less than about 0.9 MB is not judged then) and, where the
+ * server can count what the kernel holds, after the server has ended the connection.
  * The other limits keep their values.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null.
@@ -3874,6 +3874,10 @@ int tst_hls_publisher_builder_min_send_rate(struct TstHlsPublisherBuilder *b,
 #if defined(TST_HAS_HLS)
 /**
  * Set the filesystem directory for `.ts` segments + `playlist.m3u8`.
+ *
+ * Give each publisher its own: building one first deletes every
+ * `segment_*.ts` and the `playlist.m3u8` already in the directory, also
+ * when the build then fails to bind.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null, or
  * `TST_E_HLS_CONFIG` if `path` is null / not valid UTF-8.
@@ -6332,6 +6336,10 @@ struct TstMuxPublisher *tst_mux_publisher_with_config_hls(struct TstPublisher *h
  * Cancel a `tst_mux_sender_t`. Unblocks a thread parked in any `_send_*`
  * entry point within one libsrt I/O cycle (~3-10 ms) by closing the
  * underlying libsrt socket. Safe to call from any thread. Idempotent.
+ * On a connected socket with data the peer has not acknowledged, libsrt
+ * first lingers for that data (up to the linger time, 5 s by default), and
+ * both this call and the parked thread can take that long; a send also ends
+ * at its send timeout, if the URL sets one (`x-sendtimeout`).
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if the pointer is null.
  *
@@ -7538,6 +7546,10 @@ int tst_raw_receiver_get_socket_stats(struct tst_raw_receiver_t *p,
  * Cancel a `tst_raw_sender_t`. Unblocks a thread parked in `_send`
  * within one libsrt I/O cycle (~3-10 ms) by closing the underlying
  * libsrt socket. Safe to call from any thread. Idempotent.
+ * On a connected socket with data the peer has not acknowledged, libsrt
+ * first lingers for that data (up to the linger time, 5 s by default), and
+ * both this call and the parked thread can take that long; a send also ends
+ * at its send timeout, if the URL sets one (`x-sendtimeout`).
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if the pointer is null.
  *
@@ -11116,11 +11128,12 @@ int tst_rtsp_publish_mount_publisher_info(const struct tst_rtsp_publish_mount_t 
  * `iface_name` is a NUL-terminated string identifying the outbound interface
  * for multicast send: for an IPv4 group the IPv4 address of a local interface
  * (e.g. `"192.168.1.50"`; an interface name cannot be used there), for an
- * IPv6 group an interface name (not on Windows). Pass NULL to let the OS
- * select the default multicast interface. The interface is applied after this
- * call has returned: with one the system cannot use, the call still returns a
- * handle, one error-level log line names the reason, and the mount sends
- * nothing.
+ * IPv6 group an interface name. Pass NULL to let the OS select the default
+ * multicast interface. An IPv6 group works on Unix only, with or without an
+ * interface. The mount's socket is built after this call has returned: with
+ * an interface the system cannot use, or an IPv6 group off Unix, the call
+ * still returns a handle, one error-level log line names the reason, and the
+ * mount sends nothing.
  *
  * `mux_cfg` is borrowed — the caller retains ownership and must free it.
  *
@@ -12459,6 +12472,10 @@ struct TstRtpDemuxReceiver *tst_rtsp_session_into_demux_receiver(struct TstRtspS
  * Cancel a `tst_sender_t`. Unblocks a thread parked in `_send`
  * within one libsrt I/O cycle (~3-10 ms) by closing the underlying
  * libsrt socket. Safe to call from any thread. Idempotent.
+ * On a connected socket with data the peer has not acknowledged, libsrt
+ * first lingers for that data (up to the linger time, 5 s by default), and
+ * both this call and the parked thread can take that long; a send also ends
+ * at its send timeout, if the URL sets one (`x-sendtimeout`).
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if the pointer is null.
  *
