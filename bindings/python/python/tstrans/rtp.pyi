@@ -1354,7 +1354,8 @@ class RtspServer:
     deployed servers, in no RFC) to each active session before closing.
 
     A server collected without `stop()` is stopped with the GIL released
-    (the collecting thread waits the drain window).
+    (the collecting thread waits as long as ``stop()`` does, and up to 5 s
+    more for the runtime to shut down).
     """
 
     @staticmethod
@@ -1391,8 +1392,8 @@ class RtspServer:
         """``(host, port)`` the listener bound, populated after ``start()``."""
         ...
     def stop(self, *, drain_ms: Optional[int] = ...) -> None:
-        """Graceful stop (Notice 5402 to each session, then the drain the
-        config sets). ``drain_ms`` is deprecated and ignored: passing it
+        """Graceful stop (up to 500 ms for the listening socket to close,
+        Notice 5402 to each session, then the drain the config sets). ``drain_ms`` is deprecated and ignored: passing it
         warns ``DeprecationWarning``; removed in 0.12.0."""
         ...
     def cancel_handle(self) -> RtspServerCancelHandle: ...

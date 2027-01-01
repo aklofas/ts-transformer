@@ -148,8 +148,9 @@ public class Sender extends NativeHandle {
     }
 
     /**
-     * End the stream, then close the transport: the lossless counterpart to
-     * {@link #close()}. It sends what {@link #flush()} sends, then makes one
+     * End the stream, then close the transport. Unlike {@link #close()} it sends what
+     * is still buffered and reports the loss it can see: it sends what {@link #flush()}
+     * sends, then makes one
      * end-of-stream pass over what the sender still holds: packets behind damage that a
      * later {@link #sendBytes} would have confirmed (three consecutive packet starts
      * reading {@code 0x47}: two whole packets and the first byte of a third are enough)

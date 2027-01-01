@@ -230,8 +230,9 @@ impl PySender {
     /// behind damage that three consecutive packet starts reading `0x47`
     /// verify (two whole packets and the first byte of a third are enough)
     /// are sent now (no later call would). Closes the transport without cancelling
-    /// first: the lossless end, also over a transport that queues (an RTSP
-    /// push writes its queue, then TEARDOWN). The sender is closed either
+    /// first: it sends what is still buffered and reports the loss it can
+    /// see, also over a transport that queues (an RTSP push writes its
+    /// queue, then TEARDOWN). The sender is closed either
     /// way, so call it once: after a `finish()` that raised every later one
     /// raises `CLOSED`. After one that succeeded a later `finish()` does
     /// nothing; a later `close()` never does, and a `finish()` after

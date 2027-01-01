@@ -447,8 +447,8 @@ public final class RtspPushSession extends NativeHandle {
      * the media queued in the session, then sends TEARDOWN. The sender's {@code close()}
      * cancels the session first, as it does for every transport: media still queued is
      * dropped and TEARDOWN is written without that wait. Call {@code finish()} before
-     * {@code close()} for a lossless end; it does not report the TEARDOWN's answer,
-     * {@link #closeOutcome()} on this session does.
+     * {@code close()} to send what is still buffered; it reports the loss it can see, but not
+     * the TEARDOWN's answer: {@link #closeOutcome()} on this session does.
      *
      * <p>A {@link #cancelHandle()} taken from this session before the conversion stays
      * the caller's: fired before the sender's {@code close()}, that close resets as after

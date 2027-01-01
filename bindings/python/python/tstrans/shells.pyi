@@ -273,7 +273,8 @@ class Sender:
     def finish(self) -> None:
         """Flush the partial and retained bundles, close the transport
         without cancelling first, and raise the flush's error (the
-        transport's error class): the lossless end, also over a transport
+        transport's error class): it sends what is still buffered and
+        reports the loss it can see, also over a transport
         that queues (an RTSP push writes its queue, then TEARDOWN). The
         sender is closed either way, so call it once: after a `finish()` that
         raised every later one raises ``CLOSED``. After one that succeeded a
