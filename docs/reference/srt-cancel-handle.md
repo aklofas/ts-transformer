@@ -516,7 +516,8 @@ loses what TLS had not written, and `finish()` says so.
 that wait, and one whose receiver kept sending past the close's limit
 (16 MiB, where a read counts as at least 1 KiB), when bytes were still unsent (on macOS and
 Windows, which give no such count: when the last send had met a full send
-buffer): `Broken`, or `ExplicitClose` after the caller's cancel. It cannot
+buffer or, over `tcps://`, the close began with TLS records still to
+write): `Broken`, or `ExplicitClose` after the caller's cancel. It cannot
 report what happens later. The kernel goes on sending what it holds after
 the wait, but a receiver that sends data then is answered with a reset and
 loses the rest, and `finish()` has returned `Ok` by then. So over TCP an
