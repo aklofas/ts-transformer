@@ -20,7 +20,8 @@ parked call typically returns within a few milliseconds; with linger on
 and data the peer has not acknowledged, that close (and so `cancel()`
 itself) can take up to the linger time, and the parked call is woken only
 after it (a send can end before that at its own send timeout). UDP, TCP, RIST and RTP notice the cancel at their
-next 100 ms poll tick; see the
+next 100 ms poll tick (a `tcps://` send can take longer: TLS first tries to
+write the records it holds); see the
 [coverage table](/docs/reference/srt-cancel-handle.md#cancel-coverage-by-transport)
 for every transport.
 
