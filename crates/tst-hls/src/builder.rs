@@ -56,7 +56,10 @@ impl HlsPublisherBuilder {
         self
     }
 
-    /// Filesystem directory for `.ts` segments + `playlist.m3u8`.
+    /// Filesystem directory for `.ts` segments + `playlist.m3u8`. Give each
+    /// publisher its own: [`build`](Self::build) first deletes every
+    /// `segment_*.ts` and the `playlist.m3u8` already in it, also when it
+    /// then fails to bind.
     pub fn output_dir<P: AsRef<Path>>(&mut self, dir: P) -> &mut Self {
         self.config.output_dir = dir.as_ref().to_path_buf();
         self
@@ -95,7 +98,8 @@ impl HlsPublisherBuilder {
         self
     }
 
-    /// Enable HTTP Basic auth.
+    /// Enable HTTP Basic auth. A build without the `serve` feature starts no
+    /// server and ignores it.
     pub fn basic_auth<S: Into<String>>(&mut self, user: S, pass: S) -> &mut Self {
         self.config.basic_auth = Some((user.into(), pass.into()));
         self

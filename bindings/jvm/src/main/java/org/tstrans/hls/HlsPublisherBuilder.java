@@ -45,7 +45,12 @@ public final class HlsPublisherBuilder {
      */
     public HlsPublisherBuilder noServer() { this.noServer = true; return this; }
 
-    /** Directory for {@code .ts} segments and {@code playlist.m3u8}. */
+    /**
+     * Directory for {@code .ts} segments and {@code playlist.m3u8}. Give each
+     * publisher its own: {@link #build()} first deletes every
+     * {@code segment_*.ts} and the {@code playlist.m3u8} already in it, also
+     * when it then throws {@code BIND_FAILED}.
+     */
     public HlsPublisherBuilder outputDir(String path) { this.outputDir = Objects.requireNonNull(path, "path"); return this; }
 
     /**

@@ -134,7 +134,8 @@ impl MuxPublisherStatsHandle {
 ///    has no segment open. Such a step back is a reset there too: what the
 ///    publisher holds open without video is closed, timed by the publisher
 ///    (a cut with a zero duration), and the segment this AU opens is
-///    marked discontinuous.
+///    marked discontinuous. A jump forward there is not marked: the segment
+///    it opens is listed as the next one of the same timeline.
 ///
 ///    The 1 s is also the presentation-reorder limit. When a cut opens a
 ///    segment on an AU whose decode-order successors present more than 1 s
