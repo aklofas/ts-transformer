@@ -12,15 +12,16 @@
 > - LIVE / EVENT / VOD modes and `finish_serving` semantics
 > - How to serve segments in production (reverse proxy / CDN / built-in server)
 > - How KLV rides the segments and how a web player reads it
-> - Where segments begin (PAT → PMT → IDR when the GOP fits the segment
->   duration) and latency tuning
+> - Where segments begin (PAT → PMT → IDR when a keyframe comes in time:
+>   see [Segment guarantees](#segment-guarantees)) and latency tuning
 
 ## What it is
 
 The HLS publisher lives in its own crate, `tst-hls`. It is **segmenter
 first**: it takes pre-muxed MPEG-TS bytes (or elementary streams, through
 the `MuxPublisher` shell, which begins each segment with PAT and PMT, and on a
-keyframe when the GOP fits the segment duration), cuts them into `.ts`
+keyframe when one comes in time: see [Segment guarantees](#segment-guarantees)),
+cuts them into `.ts`
 segments, and maintains an RFC 8216 media playlist. The open segment's
 file grows in the output directory until it is cut, and `playlist.m3u8` is
 rewritten there on every cut, in VOD mode only at `finish` (atomically, so a
