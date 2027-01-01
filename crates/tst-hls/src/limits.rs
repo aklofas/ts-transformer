@@ -40,7 +40,9 @@ use std::time::Duration;
 /// reset, which discards them. On Windows that rests on the system's TCP
 /// statistics, which have not been verified on a path that loses packets. The
 /// server's stop closes in order, on Windows, a connection whose client has
-/// taken every byte and is still read, its side being shut by then. The server counts the bytes its kernel holds on Linux,
+/// taken every byte and is still read, its side being shut by then; the stop
+/// does not wait for a last read, so bytes the client sent just before it can
+/// be left unread. The server counts the bytes its kernel holds on Linux,
 /// macOS and Windows 10, version 1703 or later. Where it cannot, the client's
 /// end of its side ends the wait with a close, so a client that ends its side
 /// and reads nothing leaves its bytes in the kernel, and a client still
@@ -90,6 +92,13 @@ pub struct HttpLimits {
     /// 4 096 connections; the system may cut that (Linux to
     /// `net.core.somaxconn`; macOS to `kern.ipc.somaxconn`, 128 unless it
     /// was raised; a Windows Server 2025 machine held 200 when measured).
+    /// Until the accept the system's own receive size applies, so the queue
+    /// can hold memory in the kernel: on Linux 7.0, at its default of 131 072
+    /// bytes, a waiting connection whose client had sent all it could held
+    /// about 114 KiB (measured with 50), which for 4 096 of them comes to
+    /// about 460 MiB (by multiplication, not a bound). When the server stops,
+    /// the connections still in the queue end without an answer, and no
+    /// statistic counts them.
     /// Each newcomer waits its turn behind those ahead of it, and one that
     /// comes to a full queue is not taken: its client repeats the connect a
     /// second or more later, or gives up (measured on Linux, on loopback,
