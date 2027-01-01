@@ -531,7 +531,8 @@ public final class ManagedMuxSender extends NativeHandle {
      * Drain every byte the muxer still holds to the transport, report the error
      * that says why something was left, then close the transport. Unlike
      * {@link #close()} it sends what is still buffered and reports the loss it can see.
-     * The sender is closed either way, so call it once: after a call that threw, every later one throws {@code CLOSED}. After one that
+     * The sender is closed either way, so call it once: after a call that threw,
+     * every later one throws {@code CLOSED}. After one that
      * succeeded a second is a no-op unless the sender has been cancelled (after
      * a cancel every call throws {@code CLOSED}). A call after
      * {@link #close()} is a no-op too.
