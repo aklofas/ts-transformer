@@ -554,7 +554,9 @@ public final class RtspPushSession extends NativeHandle {
      * the media still queued, so to a server that has stopped reading it ends at the client's 5 s
      * write stall, which resets the connection.
      *
-     * <p>After a cancel fired through a {@link #cancelHandle()} it does not wait, and on
+     * <p>After a cancel fired through a {@link #cancelHandle()} it waits neither for the
+     * queued media nor for the TEARDOWN's reply, only up to 500&nbsp;ms for the TEARDOWN to
+     * be written and up to 2&nbsp;s for the client's thread, and on
      * Linux and Android it resets the connection when the kernel still holds bytes of it
      * that it has not sent: the server reads what had reached it, then the reset. What the
      * kernel had not sent is lost, the TEARDOWN with it when it was among that, and a server

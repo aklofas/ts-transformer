@@ -32,7 +32,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if n == 0 { break; }
         sender.send_ts(&buf[..n])?;
     }
-    // Ends the stream and reports what could not be sent; `close` only logs it.
+    // Ends the stream, waits for the receiver to acknowledge it and reports
+    // what could not be delivered. This socket has no linger, so `close` would
+    // not wait: it discards what is not acknowledged yet.
     sender.finish()?;
     Ok(())
 }

@@ -1066,7 +1066,8 @@ inside the first 376 bytes, and about one random start in 256.
 `close()` cancels first and sends nothing the sender holds. That cancel is
 not yours: a `tcp://` or `tcps://` sender's `close()` closes the connection in
 order, and waits for the receiver to take what was sent: up to twice the
-round trip (250 ms to 5 s), counted over `tcps://` from the last bytes the
+round trip (250 ms to 5 s; 250 ms on Android), counted over `tcps://` from the
+last bytes the
 kernel took, and 5 s at most in all; your own cancel ends that wait within
 about 100 ms. After your own `cancelHandle().cancel()`, `close()` resets it instead
 when bytes it wrote have not left the machine; see
@@ -1278,7 +1279,8 @@ On a `tcp://` or `tcps://` sender your cancel also makes its `close()` reset
 the connection when bytes it wrote have not left the machine. `close()` from
 the other thread wakes the parked call the same way and closes in order:
 what the kernel took is still sent (the close waits for the receiver up to
-twice the round trip, 250 ms to 5 s, counted over `tcps://` from the last
+twice the round trip, 250 ms to 5 s, and 250 ms on Android, counted over
+`tcps://` from the last
 bytes the kernel took and 5 s at most in all, unless your cancel ends the
 wait), and
 what the sender still holds (the woken call's bytes, a partial bundle) is
@@ -1370,7 +1372,7 @@ falls into two groups, and `close()`, which ends the call, stands apart.
 
 | Accessor | While a call is parked | Once closed |
 |---|---|---|
-| `CancelHandle.cancel()` / `isCancelled()` | `cancel()` ends the parked call | quiet |
+| `CancelHandle.cancel()` / `isCancelled()` | `cancel()` ends the parked call; on an SRT sender with a linger it can itself take that long (see below) | quiet |
 | `cancelHandle()` | a new handle | throws `IllegalStateException` |
 | `isAlive()` | `true` — a parked call means the object is open | `false` |
 | `localAddr()` (`srt.Listener`, `H264Receiver`) | the value captured when the object was built | throws `IllegalStateException` |

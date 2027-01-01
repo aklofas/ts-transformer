@@ -100,7 +100,8 @@ pub unsafe extern "C" fn tst_tcp_mux_sender_open(
 /// it sends what is still buffered and reports the loss it can see.
 ///
 /// The connection then closes in order: the close waits for the receiver
-/// to take what was sent, up to twice the round trip (250 ms to 5 s),
+/// to take what was sent, up to twice the round trip (250 ms to 5 s; 250 ms on
+/// Android),
 /// counted over `tcps://` from the last bytes the kernel took, and blocks
 /// 5 s at most. After `tst_tcp_mux_sender_cancel`,
 /// the close resets the connection instead when bytes the sender wrote
@@ -175,8 +176,10 @@ pub unsafe extern "C" fn tst_tcp_mux_sender_cancel(p: *mut TstTcpMuxSender) -> l
 /// records the receiver had not taken when the close gave up (it took
 /// none for its bound, or 5 s had passed), or what the
 /// kernel still held when the receiver reset the connection during the
-/// close; the last-error string names the bytes. On Linux and Android
-/// that is the kernel's count of bytes it had not sent: bytes the receiver
+/// close or kept sending past the close's limit (16 MiB, where a read counts
+/// as at least 1 KiB); the last-error string names the bytes. For TLS records
+/// the number is the bytes of those records; for the rest, on Linux and Android,
+/// it is the kernel's count of bytes it had not sent: bytes the receiver
 /// had acknowledged but not read are not counted, and a reset that loses
 /// only those returns 0. macOS and Windows give no count: there a reset
 /// during the close returns `TST_E_TRANSPORT` whenever the last send met a

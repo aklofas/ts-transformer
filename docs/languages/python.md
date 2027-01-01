@@ -847,7 +847,8 @@ so senders left open do not hold the exit one close bound each (over
 `tcps://`, TLS records the send buffer has no room for at that moment are
 lost, and the receiver reads a truncated stream). An ordinary close you
 make (`close()`, a `with` exit, a collection before exit) waits for the
-receiver up to twice the round trip (250 ms to 5 s), counted over
+receiver up to twice the round trip (250 ms to 5 s; 250 ms on Android), counted
+over
 `tcps://` from the last bytes the kernel took and 5 s at most in all, with
 the GIL released; close your senders before exit when the receiver must have
 taken everything. A sender you
@@ -858,8 +859,8 @@ bytes it wrote have not left the machine; see
 
 A thread whose native call returns after the exit hook has run (a woken
 receive, a `next_publisher` slice) does not re-enter Python
-right away: it parks for up to 3 s, as CPython does with daemon threads,
-instead of aborting the exit. The process normally ends during that park,
+right away: it parks for up to 3 s, as CPython does with daemon threads.
+The process normally ends during that park,
 so the call the hook wakes does not raise in the worker, nothing is
 printed, and the process exits 0. Code after that call in the worker (a
 `finally`, a cleanup) does not run, so `close()` your shells before exit
@@ -900,7 +901,7 @@ falls into two groups, and `close()`, which ends the call, stands apart.
 
 | Accessor | While a call is parked | Once closed |
 |---|---|---|
-| `cancel_handle()`, `CancelHandle.cancel()` / `is_cancelled()` | `cancel()` ends the parked call | quiet |
+| `cancel_handle()`, `CancelHandle.cancel()` / `is_cancelled()` | `cancel()` ends the parked call; on an SRT sender with a linger it can itself take that long (see below) | quiet |
 | `is_alive()` | `True` — a parked call means the object is open | `False` |
 | `repr()` | the open form | the `closed` form |
 | `local_addr()` / `local_port()` / `local_addr_port()`, `tcp.Transport.peer_addr()` | the value captured when the object was built | raises `CLOSED` |
@@ -2231,7 +2232,10 @@ never waits for a `send()` or `recv()` running on another thread: it
 raises `RuntimeError` and consumes nothing, and a transport already closed
 or cancelled raises `TcpError(CLOSED)`. So does a conversion that a
 `close()` or a cancel on another thread overtakes, and the connection then
-ends as `close()` ends it.
+ends as `close()` ends it. A cancel counts as overtaking only when
+it lands after the conversion has first looked for one; a cancel that look
+finds raises `CLOSED` too, but the object then still owns the connection, and
+its `close()` or its collection ends it.
 `peer_addr()` returns `(host, port)` and raises `TcpError(CLOSED)` once the
 transport is closed or converted.
 

@@ -264,7 +264,8 @@ class Sender:
         the transport in order, sending nothing still buffered. Over
         ``tcp://`` and ``tcps://`` the close waits, with the GIL released,
         for the receiver to take what was sent: up to twice the round trip
-        (250 ms to 5 s), counted over ``tcps://`` from the last bytes the
+        (250 ms to 5 s; 250 ms on Android), counted over ``tcps://`` from the
+        last bytes the
         kernel took, and 5 s at most in all; your own cancel ends that wait
         within about 100 ms.
         After your own ``cancel_handle().cancel()`` a
@@ -303,8 +304,10 @@ class Sender:
         deliver what the sends accepted: TLS records the receiver had not
         taken when the close gave up (it took none for that bound, or 5 s
         had passed), or what the kernel still held when the
-        receiver reset the connection during the close. On Linux and
-        Android the message counts the bytes the sender's kernel had not yet
+        receiver reset the connection during the close or kept sending past
+        the close's limit (16 MiB, where a read counts as at least 1 KiB).
+        For TLS records the message counts the bytes of those records; for
+        the rest, on Linux and Android, the bytes the sender's kernel had not yet
         sent; bytes the receiver had acknowledged but not read are not
         counted, and a reset that loses only those raises nothing. macOS and
         Windows give no count: there a reset during the close raises
@@ -518,7 +521,8 @@ class MuxSender:
         """Cancel a send parked on another thread, then close the transport
         in order, discarding pending bytes. Over ``tcp://`` and ``tcps://``
         the close waits, with the GIL released, for the receiver to take
-        what was sent: up to twice the round trip (250 ms to 5 s), counted
+        what was sent: up to twice the round trip (250 ms to 5 s; 250 ms on
+        Android), counted
         over ``tcps://`` from the last bytes the kernel took, and 5 s at
         most in all. After
         your own ``cancel_handle().cancel()`` a ``tcp://`` or ``tcps://``

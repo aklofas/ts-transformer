@@ -568,7 +568,9 @@ impl RtspPush {
     /// The client's thread is stopped on every outcome. The call first waits
     /// for the media still queued, so to a server that has stopped reading it
     /// ends at the client's 5 s write stall, which resets the connection (see
-    /// "How it ends"). After a cancel it does not wait, and on Linux and
+    /// "How it ends"). After a cancel it waits neither for the queued media
+    /// nor for the TEARDOWN's reply, only up to 500 ms for the TEARDOWN to be
+    /// written and up to 2 s for the thread, and on Linux and
     /// Android it resets the connection when the kernel still holds bytes of
     /// it that it has not sent.
     ///

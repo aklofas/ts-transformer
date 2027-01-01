@@ -144,8 +144,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // metadata_service_id = 0x00 is the default per ST 1402.2 App. B Table 2.
         sender.send_klv(&klv, Pts90khz::new(i * 3000), /*metadata_service_id=*/ 0x00)?;
     }
-    // Sends what is left and reports what could not be delivered; `close`
-    // does the same without a report.
+    // Sends what is left, waits for the receiver to acknowledge it and
+    // reports what could not be delivered. This socket has no linger, so
+    // `close` would not wait: it discards what is not acknowledged yet.
     sender.finish()?;
     Ok(())
 }
@@ -323,7 +324,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if n == 0 { break; }
         sender.send_ts(&buf[..n])?;
     }
-    // Ends the stream and reports what could not be sent; `close` only logs it.
+    // Ends the stream, waits for the receiver to acknowledge it and reports
+    // what could not be delivered. This socket has no linger, so `close` would
+    // not wait: it discards what is not acknowledged yet.
     sender.finish()?;
     Ok(())
 }
