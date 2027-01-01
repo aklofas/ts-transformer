@@ -202,26 +202,32 @@ struct Bare(TcpListener);
 #[cfg(unix)]
 impl Listen for Bare {
     fn accept(&mut self, within: Duration) -> Option<Answer> {
-        use std::os::fd::{AsRawFd, FromRawFd};
-        poll_accept(within, || {
-            let mut addr: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
-            let mut len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-            let fd = unsafe {
-                libc::accept(self.0.as_raw_fd(), (&raw mut addr).cast(), &raw mut len)
-            };
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Accepted {
-                stream: unsafe { TcpStream::from_raw_fd(fd) },
-                from: Err(format!(
-                    "address length {len}, family {} (AF_INET is {})",
-                    addr.ss_family,
-                    libc::AF_INET
-                )),
-            })
-        })
+        bare_once(&self.0, within)
     }
+}
+
+#[cfg(unix)]
+fn bare_once(listener: &TcpListener, within: Duration) -> Option<Answer> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    poll_accept(within, || {
+        let mut addr: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let mut len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        let fd = unsafe {
+            libc::accept(listener.as_raw_fd(), (&raw mut addr).cast(), &raw mut len)
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Accepted {
+            stream: unsafe { TcpStream::from_raw_fd(fd) },
+            from: Err(format!(
+                "address length {len}, family {} (AF_INET is {}, AF_INET6 {})",
+                addr.ss_family,
+                libc::AF_INET,
+                libc::AF_INET6
+            )),
+        })
+    })
 }
 
 fn error(e: &io::Error) -> String {
@@ -345,6 +351,102 @@ fn run(library: &str, mut make: impl FnMut(TcpListener) -> Box<dyn Listen>, erro
     }
 }
 
+/// Many clients connect and reset at once while the other side accepts
+/// without a pause, so that a reset also lands while an accept is under way.
+fn racing(
+    library: &str,
+    ip: &str,
+    mut accept: impl FnMut(&TcpListener) -> Option<Answer>,
+    errors: &mut Errors,
+) {
+    const THREADS: usize = 4;
+    const EACH: usize = 5000;
+    let l = TcpListener::bind((ip, 0)).expect("bind");
+    l.set_nonblocking(true).expect("set_nonblocking");
+    let to = l.local_addr().expect("local_addr");
+    let clients: Vec<_> = (0..THREADS)
+        .map(|_| {
+            std::thread::spawn(move || {
+                let end = Instant::now() + Duration::from_secs(30);
+                let (mut made, mut refused) = (0, 0);
+                while made + refused < EACH && Instant::now() < end {
+                    match TcpStream::connect_timeout(&to, Duration::from_secs(5)) {
+                        Ok(c) => {
+                            // The other side may have closed it already.
+                            let _ = socket2::SockRef::from(&c).set_linger(Some(Duration::ZERO));
+                            made += 1;
+                        }
+                        Err(_) => refused += 1,
+                    }
+                }
+                (made, refused)
+            })
+        })
+        .collect();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    // Ends one second after the last client, when nothing is left to accept.
+    let mut idle_since = None;
+    loop {
+        let Some(answer) = accept(&l) else {
+            if clients.iter().all(|c| c.is_finished()) {
+                let since = *idle_since.get_or_insert_with(Instant::now);
+                if since.elapsed() > Duration::from_secs(1) {
+                    break;
+                }
+            }
+            continue;
+        };
+        note_class(&answer, errors);
+        let line = match answer {
+            Err(e) => format!("accept Err({})", error(&e)),
+            Ok(a) => {
+                let from = match a.from {
+                    Err(raw) => raw,
+                    Ok(at) if at.ip() == to.ip() => "a client's ip".into(),
+                    Ok(at) => format!("ANOTHER ip {}", at.ip()),
+                };
+                match a.stream.peer_addr() {
+                    Ok(_) => format!("accept Ok with {from}; peer_addr() Ok"),
+                    Err(e) => format!("accept Ok with {from}; peer_addr() Err({})", error(&e)),
+                }
+            }
+        };
+        *seen.entry(line).or_default() += 1;
+    }
+    let (mut made, mut refused) = (0, 0);
+    for c in clients {
+        let (m, r) = c.join().expect("a client");
+        made += m;
+        refused += r;
+    }
+    println!("{library} over {ip} | (g) {THREADS} clients connect and reset without a pause");
+    println!("  {made} connected, {refused} could not connect");
+    for (line, count) in seen {
+        println!("  {count:5} x {line}");
+    }
+}
+
+fn race_all() {
+    for ip in ["127.0.0.1", "::1"] {
+        #[cfg(unix)]
+        {
+            let mut errors = Errors::new();
+            let once = |l: &TcpListener| bare_once(l, Duration::ZERO);
+            racing("accept(2)", ip, once, &mut errors);
+            classes("accept(2)", &errors);
+        }
+        let mut errors = Errors::new();
+        let mut tokio = None;
+        let once = |l: &TcpListener| {
+            tokio
+                .get_or_insert_with(|| Tokio::new(l.try_clone().expect("a second handle")))
+                .accept(Duration::from_millis(100))
+        };
+        racing("tokio", ip, once, &mut errors);
+        classes("tokio", &errors);
+    }
+}
+
 /// An accept that waits already while a client connects and resets, many
 /// times over: the order in which a server's loop meets it. A last ordinary
 /// connection ends the run.
@@ -426,6 +528,7 @@ fn main() {
     run("tokio", |l| Box::new(Tokio::new(l)), &mut errors);
     waiting(&mut errors);
     classes("tokio", &errors);
+    race_all();
     println!("END OF MEASUREMENT");
 }
 
