@@ -38,12 +38,13 @@ use std::time::Duration;
 /// byte unless one of these ends it. On Linux and macOS a connection gives its
 /// place back only when the kernel holds no unsent bytes for it, or with a
 /// reset, which discards them. On Windows that rests on the system's TCP
-/// statistics, which have not been verified on a path that loses packets. The
-/// server's stop closes, on Windows, a connection whose client has taken every
-/// byte and is still read after the server's side of it was shut; the stop
-/// does not wait for a last read, and what the system then does with bytes of
-/// the client's that were left unread was not run there. The server counts the bytes its kernel holds on Linux,
-/// macOS and Windows 10, version 1703 or later. Where it cannot, the client's
+/// statistics, which have not been verified on a path that loses packets. On
+/// Windows a connection whose client has taken every byte is read on with the
+/// server's side of it shut, and is then closed, not reset, also when its
+/// client sends more than 64 KiB or the server stops: neither waits for a last
+/// read, and what the system then does with bytes of the client's that were
+/// left unread was not run there. The server counts the bytes its kernel holds
+/// on Linux, macOS and Windows 10, version 1703 or later. Where it cannot, the client's
 /// end of its side ends the wait with a close, so a client that ends its side
 /// and reads nothing leaves its bytes in the kernel, and a client still
 /// reading one `write_timeout` after the server's end is reset (on Windows
@@ -82,9 +83,10 @@ pub struct HttpLimits {
     /// neither, the newcomer is closed at once, with nothing sent. There is no
     /// number of places per source to set.
     ///
-    /// After a newcomer has taken a place, the server accepts the next one
-    /// only once the connection whose place was taken has closed, so it holds
-    /// `max_connections` sockets and a few open, and clients that connect
+    /// After a newcomer has taken a place, the server gives the connection
+    /// whose place was taken a turn to close before it accepts the next one,
+    /// so it holds `max_connections` sockets and a few open (measured on
+    /// Linux at caps of 64 and 256; more at a larger cap), and clients that connect
     /// faster than it takes them wait, unaccepted, in the listen queue. A
     /// connection that waits there is not the server's yet: no limit here
     /// applies to it, no statistic counts it, and its receive buffer is set
@@ -148,8 +150,9 @@ pub struct HttpLimits {
     /// at such a timeout, a client that reads 32 KiB a second is reset by
     /// `write_timeout` itself (measured: 5.6 to 7.0 s between two writes the
     /// kernel took). A client that pauses longer than the bound while every
-    /// place is held loses its connection to the next newcomer from another
-    /// source (measured: reset 3.1 s into a pause; requested again from the
+    /// place is held can lose its connection to a newcomer from another
+    /// source; the places of ended connections whose clients have taken every
+    /// byte, and of idle ones, go first (measured: reset 3.1 s into a pause; requested again from the
     /// start, the segment came whole).
     ///
     /// Measured on loopback, 100 requests of an honest client from another
@@ -232,7 +235,7 @@ pub struct HttpLimits {
     pub write_timeout: Duration,
     /// The slowest a client may take a response, in bytes a second
     /// (default 32 KiB, 262 kbit/s of payload: a link must carry about
-    /// 275 kbit/s (measured)); 0 turns the rule off. While the
+    /// 275 kbit/s (measured on Linux)); 0 turns the rule off. While the
     /// server sends a response's body, over each `write_timeout` the kernel
     /// must take at least this from it; the time between requests counts
     /// for nothing, and what the first write of a response takes does not

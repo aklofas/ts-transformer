@@ -450,7 +450,8 @@ impl PyHlsPublisherBuilder {
     /// and no trailing slash, written as the browser sends it. Not called,
     /// the server sends no CORS header. A browser's preflight is answered
     /// before auth; every other request still needs the credentials. Text
-    /// that is no origin raises `HlsError(INVALID_CONFIG)` at `build()`.
+    /// that is no origin raises `HlsError(INVALID_CONFIG)` at `build()`,
+    /// unless `no_server()` was called: it is ignored then.
     fn cors_origin<'py>(
         mut slf: PyRefMut<'py, Self>,
         origin: &str,

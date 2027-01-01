@@ -12,14 +12,16 @@
 > - LIVE / EVENT / VOD modes and `finish_serving` semantics
 > - How to serve segments in production (reverse proxy / CDN / built-in server)
 > - How KLV rides the segments and how a web player reads it
-> - The segment-boundary guarantees (PAT → PMT → IDR) and latency tuning
+> - Where segments begin (PAT → PMT → IDR when the GOP fits the segment
+>   duration) and latency tuning
 
 ## What it is
 
 The HLS publisher lives in its own crate, `tst-hls`. It is **segmenter
 first**: it takes pre-muxed MPEG-TS bytes (or elementary streams, through
-the `MuxPublisher` shell), cuts them into `.ts` segments on decodable
-boundaries, and maintains an RFC 8216 media playlist. The open segment's
+the `MuxPublisher` shell, which begins each segment with PAT and PMT, and on a
+keyframe when the GOP fits the segment duration), cuts them into `.ts`
+segments, and maintains an RFC 8216 media playlist. The open segment's
 file grows in the output directory until it is cut, and `playlist.m3u8` is
 rewritten there on every cut, in VOD mode only at `finish` (atomically, so a
 reader never sees a torn playlist); the built-in HTTP server renders the
@@ -359,9 +361,10 @@ is counted in `connections_evicted`. With neither, the newcomer is closed at
 once, with nothing sent (counted in `connections_refused_cap`). There is no
 number of places per source to set.
 
-After a newcomer has taken a place, the server accepts the next one only once
-the connection whose place was taken has closed, so it holds `max_connections`
-sockets and a few open, and clients that connect faster than it takes them
+After a newcomer has taken a place, the server gives the connection whose
+place was taken a turn to close before it accepts the next one, so it holds
+`max_connections` sockets and a few open (measured on Linux at caps of 64 and
+256; more at a larger cap), and clients that connect faster than it takes them
 wait, unaccepted, in the listen queue. A connection that waits there is not
 the server's yet: none of the limits above applies to it, no statistic counts
 it, and its receive buffer is set to 64 KiB only when it is accepted. The
@@ -419,8 +422,9 @@ keeps the rule from acting. Under a `write_timeout` below 6 s, a client whose
 acknowledgments come further apart than half of it can lose its place; at such
 a timeout, a client that reads 32 KiB a second is reset by `write_timeout`
 itself (measured: 5.6 to 7.0 s between two writes the kernel took). A client
-that pauses longer than the bound while every place is held loses its
-connection to the next newcomer from another source (measured: reset 3.1 s
+that pauses longer than the bound while every place is held can lose its
+connection to a newcomer from another source; the places of ended connections
+whose clients have taken every byte, and of idle ones, go first (measured: reset 3.1 s
 into a pause; requested again from the start, the segment came whole).
 
 Measured on loopback, 100 requests of an honest client from another address in
@@ -486,7 +490,7 @@ proxy's own limits are what keep one client from every place.
 while a response body is being sent: the kernel must take at least that
 many bytes from the server over the window. A player on a link below it
 (262 kbit/s of payload at the default: a link must carry about 275 kbit/s
-(measured)) is reset; a player that pauses for less than `write_timeout` and
+(measured on Linux)) is reset; a player that pauses for less than `write_timeout` and
 then reads fast passes, since the judgment is the window's average, and the
 time between two requests counts for nothing. Only a response that outlasts
 the kernel's buffer and hyper's by a `write_timeout` is judged this way: at
@@ -565,12 +569,12 @@ once. On Linux and macOS a newcomer takes the place as soon as the client has
 taken every byte; on Windows once the server's look at its count, every 50 ms,
 has found that, and a newcomer that comes before it is refused. Before the
 close the server reads what has arrived, without a wait: only a client whose
-bytes arrive after that last read can be reset by the close. On Windows the
-server's side is shut while it reads on, and the client has taken every byte.
-The server's stop then closes the connection without waiting for a last read,
-and what the system does with bytes of the client's that were left unread was
-not run there. On
-Windows the count of the bytes the client has not taken comes from the
+bytes arrive after that last read can be reset by the close. On Windows a
+connection whose client has taken every byte is read on with the server's side
+of it shut, and is then closed, not reset, also when its client sends more than
+64 KiB or the server stops: neither waits for a last read, and what the system
+then does with bytes of the client's that were left unread was not run there.
+On Windows the count of the bytes the client has not taken comes from the
 system's TCP statistics and has not been verified on a path that loses
 packets: if those count a byte sent again twice, a connection that has had
 many sent again is closed as one whose client has taken every byte, and its

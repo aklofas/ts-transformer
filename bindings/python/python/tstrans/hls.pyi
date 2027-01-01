@@ -436,7 +436,8 @@ class HlsPublisherBuilder:
         the server sends no CORS header. A browser's preflight is answered
         before auth; every other request still needs the credentials of
         :meth:`basic_auth`. Text that is no origin raises
-        ``HlsError(kind=INVALID_CONFIG)`` at :meth:`build`.
+        ``HlsError(kind=INVALID_CONFIG)`` at :meth:`build`, unless
+        :meth:`no_server` was called: it is ignored then.
         """
         ...
 

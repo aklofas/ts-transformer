@@ -114,7 +114,8 @@ public final class HlsPublisherBuilder {
      * Not called, the server sends no CORS header. A browser's preflight is
      * answered before auth; every other request still needs the credentials of
      * {@link #basicAuth}. Text that is no origin is refused by {@link #build()}
-     * with {@code INVALID_CONFIG}.
+     * with {@code INVALID_CONFIG}, unless {@link #noServer()} was called: it is
+     * ignored then.
      *
      * @param origin {@code "*"}, or one origin such as {@code "https://ui.example"}
      *     with no path and no trailing slash, written as the browser sends it

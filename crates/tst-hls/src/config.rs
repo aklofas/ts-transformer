@@ -107,8 +107,8 @@ pub struct HlsConfig {
     /// advertises its ceiling as `#EXT-X-TARGETDURATION`. Segments cut on
     /// `cut_segment()` calls; a `MuxPublisher` makes them on the first
     /// keyframe at or after this duration of media time, or on another frame
-    /// when the segment would otherwise become 499 ms longer than it and
-    /// round above the target. A raw `push_ts` relay
+    /// when the next one, expected after the same gap as the last, would
+    /// carry the segment 499 ms past this duration. A raw `push_ts` relay
     /// is cut when this duration of wall clock has passed since the segment
     /// opened; so is a `MuxPublisher` stream without video, or one push early
     /// when the next would make the segment too long to list truly.
