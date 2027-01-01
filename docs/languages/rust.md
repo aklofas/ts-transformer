@@ -323,7 +323,7 @@ configurable window, drop policy, and event-order preservation. See the
 
 **An HLS `cors_origin` is written exactly as a browser serializes it.**
 `HlsPublisherBuilder::build` refuses any other text with
-`HlsError::InvalidConfig`; the URL key fails with `UrlError::BadQueryValue`.
+`HlsError::InvalidConfig` (ignored with `no_server()`); the URL key fails with `UrlError::BadQueryValue`.
 The [HLS guide](/docs/guides/hls.md#pages-on-another-origin-cors) has the rule.
 
 ## Where this binding differs from the Rust core
