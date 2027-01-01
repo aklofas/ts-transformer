@@ -66,7 +66,7 @@ import org.tstrans.shells.EndReason;
  * throws {@code RtspException(CLOSED)}, {@link #isSessionAlive()} reads {@code false},
  * and {@link #close()} and {@link #teardown()} still end the push.
  *
- * <p><b>Ending without loss.</b> {@link #close()} and {@link #teardown()} write the
+ * <p><b>Ending a push.</b> {@link #close()} and {@link #teardown()} write the
  * queued media before the TEARDOWN, and so do {@code MuxSender.finish()} after
  * {@link #intoMuxSender} and {@code Sender.finish()} after {@link #intoSender}. A
  * sender's {@code close()} alone cancels first and can drop frames queued a moment
@@ -447,8 +447,8 @@ public final class RtspPushSession extends NativeHandle {
      * the media queued in the session, then sends TEARDOWN. The sender's {@code close()}
      * cancels the session first, as it does for every transport: media still queued is
      * dropped and TEARDOWN is written without that wait. Call {@code finish()} before
-     * {@code close()} to send what is still buffered; it reports the loss it can see, but not
-     * the TEARDOWN's answer: {@link #closeOutcome()} on this session does.
+     * {@code close()} to send what is still buffered. It reports neither queued media that
+     * was lost nor the TEARDOWN's answer: {@link #closeOutcome()} on this session does.
      *
      * <p>A {@link #cancelHandle()} taken from this session before the conversion stays
      * the caller's: fired before the sender's {@code close()}, that close resets as after

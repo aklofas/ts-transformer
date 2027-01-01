@@ -274,8 +274,9 @@ class Sender:
         """Flush the partial and retained bundles, close the transport
         without cancelling first, and raise the flush's error (the
         transport's error class): it sends what is still buffered and
-        reports the loss it can see, also over a transport
-        that queues (an RTSP push writes its queue, then TEARDOWN). The
+        reports the loss it can see. Over an RTSP push it also writes the
+        push's queue, then TEARDOWN, and does not report queued media that
+        was lost: read the push session's ``close_outcome()``. The
         sender is closed either way, so call it once: after a `finish()` that
         raised every later one raises ``CLOSED``. After one that succeeded a
         later `finish()` does nothing; a later `close()` never does, and a
