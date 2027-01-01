@@ -666,7 +666,7 @@ mod send_tests;
 
 #[cfg(test)]
 #[path = "tls_write_out_tests.rs"]
-mod write_out_tests;
+pub(crate) mod write_out_tests;
 
 #[cfg(test)]
 mod tests {
