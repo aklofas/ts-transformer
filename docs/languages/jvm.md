@@ -3542,7 +3542,7 @@ every one, with `"*"`) play the stream from another origin (see the
 [HLS guide](/docs/guides/hls.md#pages-on-another-origin-cors)), are on the
 builder. `build()` refuses text that is not an origin written exactly as a
 browser serializes it (the guide has the rule) as
-`INVALID_CONFIG`, `fromUrl` as `URL`. Errors are `HlsException` with `Kind` {`IO`, `INVALID_CONFIG`,
+`INVALID_CONFIG` (ignored with `noServer()`), `fromUrl` as `URL`. Errors are `HlsException` with `Kind` {`IO`, `INVALID_CONFIG`,
 `FINISHED`, `TLS`, `URL`, `BIND_FAILED`, `UNALIGNED_PUSH_TS`, `TLS_DISABLED`,
 `CLOSED`, `INTERNAL`}; a muxer rejection from `MuxPublisher` is a `MuxException`.
 

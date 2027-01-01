@@ -2534,7 +2534,7 @@ web origin (or of every one, with `"*"`) play the stream from another origin;
 see the [HLS guide](/docs/guides/hls.md#pages-on-another-origin-cors).
 Text that is not an origin written exactly as a browser serializes it (the
 guide has the rule) raises
-`HlsError(INVALID_CONFIG)` at `build()`, and `HlsError(URL)` from `from_url`
+`HlsError(INVALID_CONFIG)` at `build()` (ignored with `no_server()`), and `HlsError(URL)` from `from_url`
 under the URL key `cors_origin`.
 
 `HlsPublisher.server_stats()` returns an `HlsServerStats` (`None` when the

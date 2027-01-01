@@ -284,7 +284,8 @@ the two texts byte for byte:
 - no path, no trailing slash and nothing else after the port.
 
 Any other text is refused, in a URL when it is parsed and through a setter when
-the publisher is built.
+the publisher is built (without the built-in server, `no_server()`, the setter's
+text is ignored).
 
 What the server then does:
 
@@ -362,12 +363,15 @@ once, with nothing sent (counted in `connections_refused_cap`). There is no
 number of places per source to set.
 
 After a newcomer has taken a place, the server gives the connection whose
-place was taken a turn to close before it accepts the next one, so it holds
-`max_connections` sockets and a few open (measured on Linux at caps of 64 and
-256; more at a larger cap), and clients that connect faster than it takes them
-wait, unaccepted, in the listen queue. A connection that waits there is not
-the server's yet: none of the limits above applies to it, no statistic counts
-it, and its receive buffer is set to 64 KiB only when it is accepted. The
+place was taken a turn to close before it accepts the next one, so against
+clients that send nothing it holds `max_connections` sockets and a few open
+(measured on Linux at caps of 64 and 256). A newcomer that finds several ended
+connections whose clients have taken every byte frees all their places, and
+many more sockets can then be open for a moment (measured on Linux with every
+place so: 391 at a cap of 256, 603 at 400). Clients that connect faster than
+the server takes them wait, unaccepted, in the listen queue. A connection that
+waits there is not the server's yet: none of the limits above applies to it, no
+statistic counts it, and its receive buffer is set to 64 KiB only when it is accepted. The
 server asks for a queue of 4 096 connections; the system may cut that (Linux
 to `net.core.somaxconn`; macOS to `kern.ipc.somaxconn`, 128 unless it was
 raised; a Windows Server 2025 machine held 200 when measured). Until the
@@ -424,8 +428,9 @@ a timeout, a client that reads 32 KiB a second is reset by `write_timeout`
 itself (measured: 5.6 to 7.0 s between two writes the kernel took). A client
 that pauses longer than the bound while every place is held can lose its
 connection to a newcomer from another source; the places of ended connections
-whose clients have taken every byte, and of idle ones, go first (measured: reset 3.1 s
-into a pause; requested again from the start, the segment came whole).
+whose clients have taken every byte (on Windows once the server's look at its
+count has found that), and of idle ones, go first (measured: reset 3.1 s into a
+pause; requested again from the start, the segment came whole).
 
 Measured on loopback, 100 requests of an honest client from another address in
 each run, at a cap of 8 unless named. Against as many clients as the cap, or
@@ -570,10 +575,10 @@ taken every byte; on Windows once the server's look at its count, every 50 ms,
 has found that, and a newcomer that comes before it is refused. Before the
 close the server reads what has arrived, without a wait: only a client whose
 bytes arrive after that last read can be reset by the close. On Windows a
-connection whose client has taken every byte is read on with the server's side
-of it shut, and is then closed, not reset, also when its client sends more than
-64 KiB or the server stops: neither waits for a last read, and what the system
-then does with bytes of the client's that were left unread was not run there.
+connection that is still read on has the server's side shut, and is then
+closed, not reset, also when its client sends more than 64 KiB or the server
+stops: neither waits for a last read, and what the system then does with bytes
+of the client's that were left unread was not run there.
 On Windows the count of the bytes the client has not taken comes from the
 system's TCP statistics and has not been verified on a path that loses
 packets: if those count a byte sent again twice, a connection that has had
