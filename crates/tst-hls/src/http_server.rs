@@ -2407,9 +2407,9 @@ mod tests {
         );
     }
 
-    /// The connections whose places a newcomer finds freed, their clients
-    /// having taken every byte, keep their sockets until their own tasks
-    /// run too. Four of them hold a cap of four, and four newcomers wait to
+    /// A connection whose place a newcomer frees, its client having taken
+    /// every byte, keeps its socket until its own task runs too. Four of
+    /// them hold a cap of four, and four newcomers wait to
     /// be accepted: the server never holds more sockets open than the cap
     /// and the first newcomer.
     #[test]
@@ -2448,8 +2448,8 @@ mod tests {
             most_open <= CAP + 1,
             "{most_open} sockets open at once at a cap of {CAP}"
         );
-        // Their places were free for the newcomers: none was refused, and
-        // none had to take a place.
+        // Each newcomer freed one place: none was refused, and none evicted
+        // a connection.
         assert_eq!(
             (stats.connections_refused_cap, stats.connections_evicted),
             (0, 0),
