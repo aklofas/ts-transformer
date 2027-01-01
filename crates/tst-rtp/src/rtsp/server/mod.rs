@@ -1247,7 +1247,7 @@ impl RtspServer {
     /// is sent once the socket is there. The queue holds
     /// [`RtspServerBuilder::fanout_capacity`] frames (rounded up to a power
     /// of two): past that the oldest are dropped, and counted in
-    /// [`MountStats::frames_dropped_total`](crate::rtsp::server::MountStats::frames_dropped_total).
+    /// [`MountStats::frames_dropped_total`](crate::MountStats::frames_dropped_total).
     ///
     /// `iface` is, for an IPv4 group, the IPv4 address of a local interface
     /// (`iface=192.168.1.50`; an interface name such as `eth0` cannot be used
