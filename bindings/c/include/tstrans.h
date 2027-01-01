@@ -2141,9 +2141,12 @@ typedef struct TstHlsServerStats {
   /**
    * Connections closed at once, nothing sent, because `max_connections`
    * were open and none could give its place. Refusals rising while
-   * `connections_evicted` stays flat and `write_timeouts` rise mean
-   * clients of one source that read nothing, such as behind a NAT or
-   * proxy: no newcomer of their own source takes their places.
+   * `connections_evicted` stays flat and `write_timeouts` rise can
+   * mean clients of one source that read nothing, such as behind a NAT or
+   * proxy: no newcomer of their own source takes their places. Where the
+   * server does not ask the kernel (neither Linux nor macOS) it can also
+   * mean clients of any source that take nothing of a connection the
+   * server has ended, which gives its place to no newcomer.
    */
   uint64_t connections_refused_cap;
   /**
@@ -13204,7 +13207,8 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * it is the kernel's count of bytes it had not sent: bytes the receiver
  * had acknowledged but not read are not counted, and a reset that loses
  * only those returns 0. macOS and Windows give no count: there a reset
- * during the close returns `TST_E_TRANSPORT` whenever the last send met a
+ * during the close, or a receiver that kept sending past that limit,
+ * returns `TST_E_TRANSPORT` whenever the last send met a
  * full send buffer, also when the receiver had read everything. Call it once:
  * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
  * second call after one that returned 0 returns 0, unless the sender has
