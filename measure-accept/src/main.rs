@@ -49,6 +49,55 @@ impl Shape {
     }
 }
 
+/// Where a listener is bound, and the address its clients dial.
+#[derive(Clone, Copy)]
+enum Family {
+    V4,
+    V6,
+    /// Bound to `[::]`, reached over IPv4.
+    V4OnDual,
+}
+
+impl Family {
+    const ALL: [Family; 3] = [Family::V4, Family::V6, Family::V4OnDual];
+
+    fn name(self) -> &'static str {
+        match self {
+            Family::V4 => "127.0.0.1",
+            Family::V6 => "::1",
+            Family::V4OnDual => "[::]-by-IPv4",
+        }
+    }
+
+    /// A listener that does not block, and what a client dials.
+    fn listen(self) -> (TcpListener, SocketAddr) {
+        let l = match self {
+            Family::V4 => TcpListener::bind("127.0.0.1:0").expect("bind"),
+            Family::V6 => TcpListener::bind("[::1]:0").expect("bind"),
+            Family::V4OnDual => {
+                let s = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, None)
+                    .expect("a socket");
+                s.set_only_v6(false).expect("IPV6_V6ONLY off");
+                let any: SocketAddr = "[::]:0".parse().expect("an address");
+                s.bind(&any.into()).expect("bind");
+                s.listen(128).expect("listen");
+                s.into()
+            }
+        };
+        l.set_nonblocking(true).expect("set_nonblocking");
+        let mut to = l.local_addr().expect("local_addr");
+        if let Family::V4OnDual = self {
+            to.set_ip([127, 0, 0, 1].into());
+        }
+        (l, to)
+    }
+}
+
+/// An IPv4 address that an IPv6 socket names is the same address.
+fn same(a: SocketAddr, b: SocketAddr) -> bool {
+    a.ip().to_canonical() == b.ip().to_canonical() && a.port() == b.port()
+}
+
 fn connect(to: SocketAddr) -> (TcpStream, SocketAddr) {
     let c = TcpStream::connect_timeout(&to, Duration::from_secs(5)).expect("the client connects");
     let at = c.local_addr().expect("the client's own address");
@@ -262,12 +311,12 @@ fn describe(answer: Answer, client: SocketAddr, before: Option<SocketAddr>) -> S
     };
     let from = match from {
         Err(raw) => raw,
-        Ok(a) if a == client => "the client's address".into(),
-        Ok(a) if Some(a) == before => "the address of the connection BEFORE".into(),
+        Ok(a) if same(a, client) => "the client's address".into(),
+        Ok(a) if before.is_some_and(|b| same(a, b)) => "the address of the connection BEFORE".into(),
         Ok(a) => format!("ANOTHER address (ip {}, port zero: {})", a.ip(), a.port() == 0),
     };
     let peer = match stream.peer_addr() {
-        Ok(a) if a == client => "the client's".into(),
+        Ok(a) if same(a, client) => "the client's".into(),
         Ok(a) => format!("another (ip {}, port zero: {})", a.ip(), a.port() == 0),
         Err(e) => format!("Err({})", error(&e)),
     };
@@ -291,11 +340,14 @@ fn note_class(answer: &Answer, errors: &mut Errors) {
     }
 }
 
-fn run(library: &str, mut make: impl FnMut(TcpListener) -> Box<dyn Listen>, errors: &mut Errors) {
+fn run(
+    library: &str,
+    family: Family,
+    make: impl Fn(TcpListener) -> Box<dyn Listen>,
+    errors: &mut Errors,
+) {
     for shape in Shape::ALL {
-        let l = TcpListener::bind("127.0.0.1:0").expect("bind");
-        l.set_nonblocking(true).expect("set_nonblocking");
-        let to = l.local_addr().expect("local_addr");
+        let (l, to) = family.listen();
         let mut l = make(l);
         let mut seen: BTreeMap<String, usize> = BTreeMap::new();
         let mut before = None;
@@ -328,7 +380,7 @@ fn run(library: &str, mut make: impl FnMut(TcpListener) -> Box<dyn Listen>, erro
                     let (_next, next_at) = connect(to);
                     match l.accept(NEXT) {
                         None => format!("nothing within {AT_ONCE:?}, nor at the next connection"),
-                        Some(Ok(a)) if a.stream.peer_addr().ok() == Some(next_at) => {
+                        Some(Ok(a)) if a.stream.peer_addr().is_ok_and(|p| same(p, next_at)) => {
                             format!("nothing within {AT_ONCE:?}; the next connection came out alone")
                         }
                         Some(answer) => {
@@ -344,7 +396,7 @@ fn run(library: &str, mut make: impl FnMut(TcpListener) -> Box<dyn Listen>, erro
             *seen.entry(line).or_default() += 1;
             before = Some(at);
         }
-        println!("{library} | {}", shape.name());
+        println!("{library} over {} | {}", family.name(), shape.name());
         for (line, count) in seen {
             println!("  {count:3} x {line}");
         }
@@ -355,19 +407,17 @@ fn run(library: &str, mut make: impl FnMut(TcpListener) -> Box<dyn Listen>, erro
 /// without a pause, so that a reset also lands while an accept is under way.
 fn racing(
     library: &str,
-    ip: &str,
+    family: Family,
     mut accept: impl FnMut(&TcpListener) -> Option<Answer>,
     errors: &mut Errors,
 ) {
     const THREADS: usize = 4;
     const EACH: usize = 5000;
-    let l = TcpListener::bind((ip, 0)).expect("bind");
-    l.set_nonblocking(true).expect("set_nonblocking");
-    let to = l.local_addr().expect("local_addr");
+    let (l, to) = family.listen();
     let clients: Vec<_> = (0..THREADS)
         .map(|_| {
             std::thread::spawn(move || {
-                let end = Instant::now() + Duration::from_secs(30);
+                let end = Instant::now() + Duration::from_secs(20);
                 let (mut made, mut refused) = (0, 0);
                 while made + refused < EACH && Instant::now() < end {
                     match TcpStream::connect_timeout(&to, Duration::from_secs(5)) {
@@ -386,7 +436,16 @@ fn racing(
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     // Ends one second after the last client, when nothing is left to accept.
     let mut idle_since = None;
+    let begun = Instant::now();
     loop {
+        if begun.elapsed() > Duration::from_secs(40) {
+            println!("  CUT at 40 s, answers so far: {}", seen.values().sum::<usize>());
+            println!(
+                "  clients done: {}",
+                clients.iter().filter(|c| c.is_finished()).count()
+            );
+            break;
+        }
         let Some(answer) = accept(&l) else {
             if clients.iter().all(|c| c.is_finished()) {
                 let since = *idle_since.get_or_insert_with(Instant::now);
@@ -402,7 +461,7 @@ fn racing(
             Ok(a) => {
                 let from = match a.from {
                     Err(raw) => raw,
-                    Ok(at) if at.ip() == to.ip() => "a client's ip".into(),
+                    Ok(at) if at.ip().to_canonical() == to.ip() => "a client's ip".into(),
                     Ok(at) => format!("ANOTHER ip {}", at.ip()),
                 };
                 match a.stream.peer_addr() {
@@ -414,12 +473,13 @@ fn racing(
         *seen.entry(line).or_default() += 1;
     }
     let (mut made, mut refused) = (0, 0);
-    for c in clients {
+    // One that is stuck is left behind.
+    for c in clients.into_iter().filter(|c| c.is_finished()) {
         let (m, r) = c.join().expect("a client");
         made += m;
         refused += r;
     }
-    println!("{library} over {ip} | (g) {THREADS} clients connect and reset without a pause");
+    println!("{library} over {} | (g) {THREADS} clients connect and reset without a pause", family.name());
     println!("  {made} connected, {refused} could not connect");
     for (line, count) in seen {
         println!("  {count:5} x {line}");
@@ -427,12 +487,12 @@ fn racing(
 }
 
 fn race_all() {
-    for ip in ["127.0.0.1", "::1"] {
+    for family in Family::ALL {
         #[cfg(unix)]
         {
             let mut errors = Errors::new();
             let once = |l: &TcpListener| bare_once(l, Duration::ZERO);
-            racing("accept(2)", ip, once, &mut errors);
+            racing("accept(2)", family, once, &mut errors);
             classes("accept(2)", &errors);
         }
         let mut errors = Errors::new();
@@ -442,7 +502,7 @@ fn race_all() {
                 .get_or_insert_with(|| Tokio::new(l.try_clone().expect("a second handle")))
                 .accept(Duration::from_millis(100))
         };
-        racing("tokio", ip, once, &mut errors);
+        racing("tokio", family, once, &mut errors);
         classes("tokio", &errors);
     }
 }
@@ -450,11 +510,9 @@ fn race_all() {
 /// An accept that waits already while a client connects and resets, many
 /// times over: the order in which a server's loop meets it. A last ordinary
 /// connection ends the run.
-fn waiting(errors: &mut Errors) {
+fn waiting(family: Family, errors: &mut Errors) {
     const CONNECTIONS: usize = 300;
-    let l = TcpListener::bind("127.0.0.1:0").expect("bind");
-    l.set_nonblocking(true).expect("set_nonblocking");
-    let to = l.local_addr().expect("local_addr");
+    let (l, to) = family.listen();
     let mut l = Tokio::new(l);
     let (tell, last) = std::sync::mpsc::channel();
     let clients = std::thread::spawn(move || {
@@ -463,9 +521,9 @@ fn waiting(errors: &mut Errors) {
             std::thread::sleep(Duration::from_millis(1));
         }
         // Its address is told before it connects, so it is always known.
-        let c = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
+        let c = socket2::Socket::new(socket2::Domain::for_address(to), socket2::Type::STREAM, None)
             .expect("a socket");
-        c.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
+        c.bind(&SocketAddr::new(to.ip(), 0).into())
             .expect("bind");
         let at = c.local_addr().expect("local_addr").as_socket().expect("an IP address");
         tell.send(at).expect("the accepting side waits");
@@ -487,7 +545,7 @@ fn waiting(errors: &mut Errors) {
             Ok(a) => match a.stream.peer_addr() {
                 Ok(at) => {
                     last_at = last_at.or_else(|| last.try_recv().ok());
-                    if last_at == Some(at) {
+                    if last_at.is_some_and(|l| same(l, at)) {
                         break;
                     }
                     let same = a.from == Ok(at);
@@ -499,7 +557,10 @@ fn waiting(errors: &mut Errors) {
         *seen.entry(line).or_default() += 1;
     }
     clients.join().expect("the clients");
-    println!("tokio | (f) the accept waits while {CONNECTIONS} clients connect and reset");
+    println!(
+        "tokio over {} | (f) the accept waits while {CONNECTIONS} clients connect and reset",
+        family.name()
+    );
     for (line, count) in seen {
         println!("  {count:3} x {line}");
     }
@@ -512,22 +573,24 @@ fn main() {
         std::process::exit(2);
     });
 
-    #[cfg(unix)]
-    {
-        let mut bare = Errors::new();
-        run("accept(2)", |l| Box::new(Bare(l)), &mut bare);
-        classes("accept(2)", &bare);
+    for family in Family::ALL {
+        #[cfg(unix)]
+        {
+            let mut errors = Errors::new();
+            run("accept(2)", family, |l| Box::new(Bare(l)), &mut errors);
+            classes("accept(2)", &errors);
+        }
+        let mut errors = Errors::new();
+        run("std", family, |l| Box::new(Std(l)), &mut errors);
+        classes("std", &errors);
+        let mut errors = Errors::new();
+        run("mio", family, |l| Box::new(Mio::new(l)), &mut errors);
+        classes("mio", &errors);
+        let mut errors = Errors::new();
+        run("tokio", family, |l| Box::new(Tokio::new(l)), &mut errors);
+        waiting(family, &mut errors);
+        classes("tokio", &errors);
     }
-    let mut errors = Errors::new();
-    run("std", |l| Box::new(Std(l)), &mut errors);
-    classes("std", &errors);
-    let mut errors = Errors::new();
-    run("mio", |l| Box::new(Mio::new(l)), &mut errors);
-    classes("mio", &errors);
-    let mut errors = Errors::new();
-    run("tokio", |l| Box::new(Tokio::new(l)), &mut errors);
-    waiting(&mut errors);
-    classes("tokio", &errors);
     race_all();
     println!("END OF MEASUREMENT");
 }
