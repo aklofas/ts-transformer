@@ -357,7 +357,8 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_basic_auth(
 /// carry none), and a browser's preflight is answered before
 /// authentication; every other request still needs the credentials of
 /// `tst_hls_publisher_builder_basic_auth`. Text that is no origin makes
-/// `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`.
+/// `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`, unless the
+/// built-in server is switched off: it is ignored then.
 ///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null, or
 /// `TST_E_HLS_CONFIG` if `origin` is null / not valid UTF-8.

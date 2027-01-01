@@ -309,8 +309,8 @@ struct Server {
 
 /// How many connections the system is asked to hold until the server
 /// accepts them. At `max_connections`, after a newcomer has taken a place,
-/// the next is accepted only once the connection whose place was taken has
-/// closed, so clients that connect faster than the server takes them fill
+/// the connection whose place was taken gets a turn to close before the next
+/// is accepted, so clients that connect faster than the server takes them fill
 /// this queue, and a client that finds it full has its connect answered
 /// only when it is repeated, a second or more later. The system may cut
 /// the length (Linux: to `net.core.somaxconn`; macOS: to
@@ -1208,7 +1208,8 @@ const LINGER_DISCARD_CAP: usize = 64 * 1024;
 /// for. One that keeps its side open holds its place for this much longer,
 /// unless a newcomer at the cap takes it. Before the close the server reads
 /// what has arrived, without a wait: only a client whose bytes arrive after
-/// that last read can be reset by the close.
+/// that last read can be reset by the close. The server's stop does not wait
+/// for that read: its runtime can drop the connection before it.
 const LINGER_READ_ON: Duration = Duration::from_millis(250);
 
 /// What ended a linger.
@@ -1317,7 +1318,8 @@ impl StallGuard {
     /// closed without that wait. Before the close the server reads what has
     /// arrived, without a wait: only a client whose bytes arrive after that
     /// last read can be reset by the close, which cuts nothing of its
-    /// response.
+    /// response. The server's stop does not wait for that read: its runtime
+    /// can drop the connection before it.
     ///
     /// On Windows the write side stays open until the client has taken
     /// every byte: there the zero linger chooses only how the shutdown that

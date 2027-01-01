@@ -118,7 +118,8 @@ impl HlsPublisherBuilder {
     /// Let pages of another web origin read the playlist and the segments
     /// (CORS): `*`, or one origin such as `https://ui.example`. Off by
     /// default; see [`HlsConfig::cors_origin`]. [`Self::build`] refuses any
-    /// other text.
+    /// other text, unless no built-in server runs (`no_server`, or a build
+    /// without the `serve` feature): it is ignored then.
     pub fn cors_origin<S: Into<String>>(&mut self, origin: S) -> &mut Self {
         self.config.cors_origin = Some(origin.into());
         self
