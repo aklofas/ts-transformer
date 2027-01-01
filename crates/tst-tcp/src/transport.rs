@@ -96,15 +96,16 @@ impl InnerStream {
 ///   `Broken`, and is not counted as an error;
 /// - a call already past its entry check may still complete its current I/O
 ///   first (a recv that receives data in that window returns it; a send that
-///   has not yet committed any byte finishes its bounded ≤~100 ms write
-///   attempt) — the *next* call then returns `ExplicitClose`;
+///   has not yet committed any byte finishes its write attempt, ≤~100 ms over
+///   `tcp://`) — the *next* call then returns `ExplicitClose`;
 /// - a send that has already committed a partial prefix keeps writing the
 ///   remainder and observes the flag after each write that leaves some of
 ///   it, so within about one ~100 ms write-timeout tick over `tcp://`. Over
-///   `tcps://` TLS first writes the records it holds and then looks for bytes
-///   from the peer, which takes about two ticks when the peer does nothing and
-///   longer while it takes a little in every tick. The send returns
-///   `ExplicitClose` (the prefix stays on the wire; the transport is dead);
+///   `tcps://` TLS first tries to write the records it holds: with a peer that
+///   does nothing that takes about two ticks (the write, then a read; one on
+///   Windows), and longer while the peer takes a little in every tick. The
+///   send returns `ExplicitClose` (the prefix stays on the wire; the transport
+///   is dead);
 /// - an accepted `tcps://` transport's first send drives the lazy TLS server
 ///   handshake one socket step at a time and re-reads the flag between
 ///   steps, so a cancel during a peer's slow handshake returns
@@ -781,8 +782,9 @@ impl Transport for TcpTransport {
     /// not sent. Bytes the receiver had acknowledged but not read are lost
     /// to its reset too; they are not counted, and a reset that loses only
     /// those is not reported. macOS and Windows give no count: there a reset
-    /// during the close is reported, without a number, whenever the last send
-    /// met a full send buffer, also when the receiver had read everything.
+    /// during the close, or a peer that kept sending past that limit, is
+    /// reported, without a number, whenever the last send met a full send
+    /// buffer, also when the receiver had read everything.
     ///
     /// When the caller's cancel has fired ([`TcpCancelHandle::cancel`], not
     /// only a [`TransportCancel::wake`]), the close does not wait for its

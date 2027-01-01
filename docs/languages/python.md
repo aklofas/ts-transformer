@@ -859,8 +859,7 @@ bytes it wrote have not left the machine; see
 
 A thread whose native call returns after the exit hook has run (a woken
 receive, a `next_publisher` slice) does not re-enter Python
-right away: it parks for up to 3 s, as CPython does with daemon threads.
-The process normally ends during that park,
+right away: it parks for up to 3 s. The process normally ends during that park,
 so the call the hook wakes does not raise in the worker, nothing is
 printed, and the process exits 0. Code after that call in the worker (a
 `finally`, a cleanup) does not run, so `close()` your shells before exit
@@ -915,7 +914,8 @@ falls into two groups, and `close()`, which ends the call, stands apart.
 
 **`close()` ends the parked call first**, then takes the object and closes
 it, with the GIL released throughout. A call parked in a `tcp`, `udp`,
-`rist` or `rtp` transport ends within about 100 ms; one parked in libsrt
+`rist` or `rtp` transport ends within about 100 ms (a `tcps://` send can
+take longer: TLS first tries to write the records it holds); one parked in libsrt
 is woken as the socket closes, which on a sender with a linger (5 s by
 default on the managed senders) can come only after it, while the peer has
 not acknowledged everything; `cancel()` then takes as long. The close itself
@@ -2263,7 +2263,9 @@ land in the buffer at the length you passed. `Listener.close()` and
 `Transport.close()` are safe from another thread — a parked
 `accept_blocking()` / `recv()` ends with `TcpError(CLOSED)` within
 ~100 ms, and so does a `send()` stalled behind a full socket buffer (the
-send loop re-checks the cancel at its ~100 ms write-deadline tick). `Transport.cancel_handle()` /
+send loop re-checks the cancel at its ~100 ms write-deadline tick; a
+`tcps://` send can take longer: TLS first tries to write the records it
+holds). `Transport.cancel_handle()` /
 `Listener.cancel_handle()` return a `tcp.CancelHandle` (`cancel()` /
 `is_cancelled()`) that ends a parked call with `TcpError(CLOSED)` without
 freeing the object — the same flag `close()` fires first, as on every

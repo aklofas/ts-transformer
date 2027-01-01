@@ -1389,7 +1389,8 @@ falls into two groups, and `close()`, which ends the call, stands apart.
 **`close()` ends the parked call first**, then takes the object and closes
 it: so does every class with a `cancelHandle()` but `RtspSession` and
 `RtspServer` (both below). A call parked in a `tcp`, `udp`, `rist` or `rtp`
-transport ends within about 100 ms; one parked in libsrt is woken as the
+transport ends within about 100 ms (a `tcps://` send can take longer: TLS first
+tries to write the records it holds); one parked in libsrt is woken as the
 socket closes, which on a sender with a linger (5 s by default on the managed
 senders) can come only after it, while the peer has not acknowledged
 everything; `cancel()` then takes as long. The close itself can take longer
