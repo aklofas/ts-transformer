@@ -1247,9 +1247,10 @@ impl RtspServer {
     ///
     /// `iface` is, for an IPv4 group, the IPv4 address of a local interface
     /// (`iface=192.168.1.50`; an interface name such as `eth0` cannot be used
-    /// there), and for an IPv6 group an interface name (Unix only). It is
-    /// applied when the group's socket is built, which this call does not wait
-    /// for: with an interface the system cannot use, the call still returns
+    /// there), and for an IPv6 group an interface name. An IPv6 group works on
+    /// Unix only, with or without `iface`. The group's socket is built after
+    /// this call, which does not wait for it: with an interface the system
+    /// cannot use, or an IPv6 group off Unix, the call still returns
     /// `Ok`, one `error`-level log line names the reason, and the mount sends
     /// nothing.
     ///

@@ -8,7 +8,7 @@
 
 Reach for this when you have a `.ts` capture you want to replay over SRT — regression-testing receivers, rebroadcasting an archive, exercising a downstream pipeline. `Sender` accepts arbitrary byte chunks, verifies TS sync, and emits 7-packet (1316-byte) bundles to the wrapped transport.
 
-The sender is byte-stream oriented — file reads of any size are fine, the sender handles 188-alignment and bundling internally. `flush()` emits any buffered partial bundle so the tail of a finite input reaches the wire.
+The sender is byte-stream oriented — file reads of any size are fine, the sender handles 188-alignment and bundling internally. `finish()` ends the stream: it sends the buffered partial bundle, so the tail of a finite input is not left behind, waits within a bound for the receiver to acknowledge what was sent, closes the connection and reports what it could not deliver.
 
 ```rust,no_run
 use tst_pipeline::{Sender, SenderConfig};

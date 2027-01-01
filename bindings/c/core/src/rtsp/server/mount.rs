@@ -174,11 +174,12 @@ pub unsafe extern "C" fn tst_rtsp_server_add_unicast_mount(
 /// `iface_name` is a NUL-terminated string identifying the outbound interface
 /// for multicast send: for an IPv4 group the IPv4 address of a local interface
 /// (e.g. `"192.168.1.50"`; an interface name cannot be used there), for an
-/// IPv6 group an interface name (not on Windows). Pass NULL to let the OS
-/// select the default multicast interface. The interface is applied after this
-/// call has returned: with one the system cannot use, the call still returns a
-/// handle, one error-level log line names the reason, and the mount sends
-/// nothing.
+/// IPv6 group an interface name. Pass NULL to let the OS select the default
+/// multicast interface. An IPv6 group works on Unix only, with or without an
+/// interface. The mount's socket is built after this call has returned: with
+/// an interface the system cannot use, or an IPv6 group off Unix, the call
+/// still returns a handle, one error-level log line names the reason, and the
+/// mount sends nothing.
 ///
 /// `mux_cfg` is borrowed — the caller retains ownership and must free it.
 ///

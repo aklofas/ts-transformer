@@ -5,8 +5,8 @@
 //! 250 ms and at most 5 s: 250 ms on loopback) or 5 s after the close
 //! began; then it shuts down only its write side and reads on, discarding
 //! what the receiver sends, until the receiver's end of file, the caller's
-//! cancel (fired before the close or during it), 16 MiB or 16 384 reads
-//! (whichever comes first), or the bound
+//! cancel (fired before the close or during it), 16 MiB (a read
+//! counts as at least 1 KiB), or the bound
 //! (counted over `tcps://` from the last bytes the kernel took, never past
 //! those 5 s). A wake the library fires itself (a shell or a binding ending
 //! a value it owns) does not end the wait.

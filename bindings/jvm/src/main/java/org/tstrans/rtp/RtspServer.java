@@ -189,10 +189,11 @@ public final class RtspServer extends NativeHandle {
     /**
      * Register a multicast mount. {@code group} is a literal multicast IP; {@code ttl}
      * defaults to 1 (link-local); {@code iface} pins the NIC (for an IPv4 group the IPv4
-     * address of a local interface, for an IPv6 group an interface name, not on Windows),
-     * or {@code null}. It is applied after this call has returned: with one the system
-     * cannot use, the call still returns a handle, one error-level log line names the
-     * reason, and the mount sends nothing.
+     * address of a local interface, for an IPv6 group an interface name), or
+     * {@code null}. An IPv6 group works on Unix only, with or without {@code iface}. The
+     * mount's socket is built after this call has returned: with an interface the system
+     * cannot use, or an IPv6 group off Unix, the call still returns a handle, one
+     * error-level log line names the reason, and the mount sends nothing.
      *
      * @throws RtspException {@code MOUNT} for an invalid/duplicate mount path or invalid
      *     group/address, or on a server that does not allow UDP media ({@link
