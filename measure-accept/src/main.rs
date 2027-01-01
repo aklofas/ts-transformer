@@ -1,0 +1,447 @@
+//! What `accept` answers for a connection that its client reset while it
+//! waited in the listen queue, through std, mio, tokio and (on Unix) the
+//! bare system call.
+
+mod classify;
+
+use std::collections::BTreeMap;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
+const ROUNDS: usize = 50;
+/// For the client's close or reset to reach the listener's side. Nothing on
+/// the listener tells when it has, short of the accept under measurement.
+const SETTLE: Duration = Duration::from_millis(20);
+/// How long an accept may take and still count as "at once".
+const AT_ONCE: Duration = Duration::from_millis(300);
+/// How long the next, ordinary connection may take to come out.
+const NEXT: Duration = Duration::from_secs(3);
+const READ: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Reset,
+    BytesThenReset,
+    Closed,
+    Open,
+    /// An ordinary connection is accepted right before each reset one.
+    ResetAfterAGoodOne,
+}
+
+impl Shape {
+    const ALL: [Shape; 5] = [
+        Shape::Reset,
+        Shape::BytesThenReset,
+        Shape::Closed,
+        Shape::Open,
+        Shape::ResetAfterAGoodOne,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Shape::Reset => "(a) connect, reset",
+            Shape::BytesThenReset => "(b) connect, write, reset",
+            Shape::Closed => "(c) connect, close in order",
+            Shape::Open => "(d) connect, stay open",
+            Shape::ResetAfterAGoodOne => "(e) an ordinary one accepted, then connect, reset",
+        }
+    }
+}
+
+fn connect(to: SocketAddr) -> (TcpStream, SocketAddr) {
+    let c = TcpStream::connect_timeout(&to, Duration::from_secs(5)).expect("the client connects");
+    let at = c.local_addr().expect("the client's own address");
+    (c, at)
+}
+
+fn reset(c: TcpStream) {
+    socket2::SockRef::from(&c)
+        .set_linger(Some(Duration::ZERO))
+        .expect("SO_LINGER");
+    drop(c);
+}
+
+/// The client's part of a round: its address, and its socket if it is open.
+fn client(shape: Shape, to: SocketAddr) -> (SocketAddr, Option<TcpStream>) {
+    let (mut c, at) = connect(to);
+    let kept = match shape {
+        Shape::Reset | Shape::ResetAfterAGoodOne => {
+            reset(c);
+            None
+        }
+        Shape::BytesThenReset => {
+            c.write_all(b"OPTIONS * RTSP/1.0\r\n\r\n").expect("write");
+            reset(c);
+            None
+        }
+        Shape::Closed => {
+            drop(c);
+            None
+        }
+        Shape::Open => Some(c),
+    };
+    std::thread::sleep(SETTLE);
+    (at, kept)
+}
+
+/// What came with an accepted connection.
+struct Accepted {
+    stream: TcpStream,
+    /// The address `accept` gave.
+    from: Result<SocketAddr, String>,
+}
+
+type Answer = io::Result<Accepted>;
+
+trait Listen {
+    /// The next answer that is not "would block", or `None` by `within`.
+    fn accept(&mut self, within: Duration) -> Option<Answer>;
+}
+
+fn poll_accept(within: Duration, mut once: impl FnMut() -> Answer) -> Option<Answer> {
+    let end = Instant::now() + within;
+    loop {
+        match once() {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            answer => return Some(answer),
+        }
+        if Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn accepted((stream, from): (TcpStream, SocketAddr)) -> Accepted {
+    Accepted {
+        stream,
+        from: Ok(from),
+    }
+}
+
+struct Std(TcpListener);
+
+impl Listen for Std {
+    fn accept(&mut self, within: Duration) -> Option<Answer> {
+        poll_accept(within, || self.0.accept().map(accepted))
+    }
+}
+
+struct Mio {
+    poll: mio::Poll,
+    listener: mio::net::TcpListener,
+}
+
+impl Mio {
+    fn new(l: TcpListener) -> Mio {
+        let poll = mio::Poll::new().expect("mio's poll");
+        let mut listener = mio::net::TcpListener::from_std(l);
+        poll.registry()
+            .register(&mut listener, mio::Token(0), mio::Interest::READABLE)
+            .expect("register");
+        Mio { poll, listener }
+    }
+}
+
+impl Listen for Mio {
+    fn accept(&mut self, within: Duration) -> Option<Answer> {
+        let mut events = mio::Events::with_capacity(8);
+        let end = Instant::now() + within;
+        loop {
+            match self.listener.accept() {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                answer => return Some(answer.map(|(s, a)| accepted((s.into(), a)))),
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            match self.poll.poll(&mut events, Some(left)) {
+                Err(e) if e.kind() != io::ErrorKind::Interrupted => panic!("mio's poll: {e}"),
+                _ => {}
+            }
+        }
+    }
+}
+
+struct Tokio {
+    rt: tokio::runtime::Runtime,
+    listener: tokio::net::TcpListener,
+}
+
+impl Tokio {
+    fn new(l: TcpListener) -> Tokio {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let listener = {
+            let _in = rt.enter();
+            tokio::net::TcpListener::from_std(l).expect("a tokio listener")
+        };
+        Tokio { rt, listener }
+    }
+}
+
+impl Listen for Tokio {
+    fn accept(&mut self, within: Duration) -> Option<Answer> {
+        let listener = &self.listener;
+        self.rt.block_on(async {
+            let answer = tokio::time::timeout(within, listener.accept()).await.ok()?;
+            Some(answer.and_then(|(s, a)| Ok(accepted((s.into_std()?, a)))))
+        })
+    }
+}
+
+/// `accept(2)` itself, with a zeroed address, so what the kernel wrote is
+/// seen.
+#[cfg(unix)]
+struct Bare(TcpListener);
+
+#[cfg(unix)]
+impl Listen for Bare {
+    fn accept(&mut self, within: Duration) -> Option<Answer> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        poll_accept(within, || {
+            let mut addr: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+            let mut len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+            let fd = unsafe {
+                libc::accept(self.0.as_raw_fd(), (&raw mut addr).cast(), &raw mut len)
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Accepted {
+                stream: unsafe { TcpStream::from_raw_fd(fd) },
+                from: Err(format!(
+                    "address length {len}, family {} (AF_INET is {})",
+                    addr.ss_family,
+                    libc::AF_INET
+                )),
+            })
+        })
+    }
+}
+
+fn error(e: &io::Error) -> String {
+    format!("{:?}, os error {:?}, \"{e}\"", e.kind(), e.raw_os_error())
+}
+
+fn first_read(s: &mut TcpStream) -> String {
+    if let Err(e) = s.set_nonblocking(true) {
+        return format!("not read, set_nonblocking Err({})", error(&e));
+    }
+    let end = Instant::now() + READ;
+    let mut buf = [0u8; 64];
+    loop {
+        match s.read(&mut buf) {
+            Ok(0) => return "end of stream".into(),
+            Ok(n) => return format!("{n} bytes"),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            Err(e) => return format!("Err({})", error(&e)),
+        }
+        if Instant::now() >= end {
+            return "nothing to read".into();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// One accept's answer in words without ports, so that rounds compare.
+fn describe(answer: Answer, client: SocketAddr, before: Option<SocketAddr>) -> String {
+    let Accepted { mut stream, from } = match answer {
+        Ok(a) => a,
+        Err(e) => return format!("accept Err({})", error(&e)),
+    };
+    let from = match from {
+        Err(raw) => raw,
+        Ok(a) if a == client => "the client's address".into(),
+        Ok(a) if Some(a) == before => "the address of the connection BEFORE".into(),
+        Ok(a) => format!("ANOTHER address (ip {}, port zero: {})", a.ip(), a.port() == 0),
+    };
+    let peer = match stream.peer_addr() {
+        Ok(a) if a == client => "the client's".into(),
+        Ok(a) => format!("another (ip {}, port zero: {})", a.ip(), a.port() == 0),
+        Err(e) => format!("Err({})", error(&e)),
+    };
+    format!(
+        "accept Ok with {from}; peer_addr(): {peer}; first read: {}",
+        first_read(&mut stream)
+    )
+}
+
+type Errors = BTreeMap<String, (bool, bool)>;
+
+fn note_class(answer: &Answer, errors: &mut Errors) {
+    if let Err(e) = answer {
+        errors.insert(
+            error(e),
+            (
+                classify::lost_its_connection(e),
+                classify::one_connection_failed(e),
+            ),
+        );
+    }
+}
+
+fn run(library: &str, mut make: impl FnMut(TcpListener) -> Box<dyn Listen>, errors: &mut Errors) {
+    for shape in Shape::ALL {
+        let l = TcpListener::bind("127.0.0.1:0").expect("bind");
+        l.set_nonblocking(true).expect("set_nonblocking");
+        let to = l.local_addr().expect("local_addr");
+        let mut l = make(l);
+        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+        let mut before = None;
+        for _ in 0..ROUNDS {
+            if shape == Shape::ResetAfterAGoodOne {
+                let (good, at) = connect(to);
+                match l.accept(NEXT) {
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => println!("  the ordinary one: accept Err({})", error(&e)),
+                    None => println!("  the ordinary one: no answer within {NEXT:?}"),
+                }
+                before = Some(at);
+                drop(good);
+            }
+            let (at, _kept) = client(shape, to);
+            let begun = Instant::now();
+            let line = match l.accept(AT_ONCE) {
+                Some(answer) => {
+                    let took = begun.elapsed();
+                    note_class(&answer, errors);
+                    let when = if took < Duration::from_millis(50) {
+                        "at once"
+                    } else {
+                        "after more than 50 ms"
+                    };
+                    format!("{when}: {}", describe(answer, at, before))
+                }
+                None => {
+                    // Does the reset one come out with the next connection?
+                    let (_next, next_at) = connect(to);
+                    match l.accept(NEXT) {
+                        None => format!("nothing within {AT_ONCE:?}, nor at the next connection"),
+                        Some(Ok(a)) if a.stream.peer_addr().ok() == Some(next_at) => {
+                            format!("nothing within {AT_ONCE:?}; the next connection came out alone")
+                        }
+                        Some(answer) => {
+                            note_class(&answer, errors);
+                            let text = describe(answer, at, before);
+                            // The next connection leaves the queue too.
+                            let _ = l.accept(NEXT);
+                            format!("only at the next connection: {text}")
+                        }
+                    }
+                }
+            };
+            *seen.entry(line).or_default() += 1;
+            before = Some(at);
+        }
+        println!("{library} | {}", shape.name());
+        for (line, count) in seen {
+            println!("  {count:3} x {line}");
+        }
+    }
+}
+
+/// An accept that waits already while a client connects and resets, many
+/// times over: the order in which a server's loop meets it. A last ordinary
+/// connection ends the run.
+fn waiting(errors: &mut Errors) {
+    const CONNECTIONS: usize = 300;
+    let l = TcpListener::bind("127.0.0.1:0").expect("bind");
+    l.set_nonblocking(true).expect("set_nonblocking");
+    let to = l.local_addr().expect("local_addr");
+    let mut l = Tokio::new(l);
+    let (tell, last) = std::sync::mpsc::channel();
+    let clients = std::thread::spawn(move || {
+        for _ in 0..CONNECTIONS {
+            reset(connect(to).0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Its address is told before it connects, so it is always known.
+        let c = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)
+            .expect("a socket");
+        c.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
+            .expect("bind");
+        let at = c.local_addr().expect("local_addr").as_socket().expect("an IP address");
+        tell.send(at).expect("the accepting side waits");
+        c.connect(&to.into()).expect("the last client connects");
+        // Open until the accepting side has seen it.
+        std::thread::sleep(Duration::from_secs(3));
+        drop(c);
+    });
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut last_at = None;
+    loop {
+        let Some(answer) = l.accept(NEXT) else {
+            println!("  no answer within {NEXT:?}: the last connection never came out");
+            break;
+        };
+        note_class(&answer, errors);
+        let line = match answer {
+            Err(e) => format!("accept Err({})", error(&e)),
+            Ok(a) => match a.stream.peer_addr() {
+                Ok(at) => {
+                    last_at = last_at.or_else(|| last.try_recv().ok());
+                    if last_at == Some(at) {
+                        break;
+                    }
+                    let same = a.from == Ok(at);
+                    format!("accept Ok, peer_addr() Ok, the two agree: {same}")
+                }
+                Err(e) => format!("accept Ok, peer_addr() Err({})", error(&e)),
+            },
+        };
+        *seen.entry(line).or_default() += 1;
+    }
+    clients.join().expect("the clients");
+    println!("tokio | (f) the accept waits while {CONNECTIONS} clients connect and reset");
+    for (line, count) in seen {
+        println!("  {count:3} x {line}");
+    }
+}
+
+fn main() {
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(420));
+        println!("HUNG: the measurement did not end within 420 s");
+        std::process::exit(2);
+    });
+
+    #[cfg(unix)]
+    {
+        let mut bare = Errors::new();
+        run("accept(2)", |l| Box::new(Bare(l)), &mut bare);
+        classes("accept(2)", &bare);
+    }
+    let mut errors = Errors::new();
+    run("std", |l| Box::new(Std(l)), &mut errors);
+    classes("std", &errors);
+    let mut errors = Errors::new();
+    run("mio", |l| Box::new(Mio::new(l)), &mut errors);
+    classes("mio", &errors);
+    let mut errors = Errors::new();
+    run("tokio", |l| Box::new(Tokio::new(l)), &mut errors);
+    waiting(&mut errors);
+    classes("tokio", &errors);
+    println!("END OF MEASUREMENT");
+}
+
+fn classes(library: &str, errors: &Errors) {
+    println!("{library} | classes of the distinct errors");
+    if errors.is_empty() {
+        println!("  no error from accept");
+    }
+    for (e, (rtsp, hls)) in errors {
+        let word = |one: bool| {
+            if one {
+                "one connection's failure, no pause"
+            } else {
+                "a lasting failure, the loop PAUSES"
+            }
+        };
+        println!("  Err({e}): RTSP loop: {}; HLS loop: {}", word(*rtsp), word(*hls));
+    }
+}

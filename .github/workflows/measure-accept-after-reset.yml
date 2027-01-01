@@ -1,0 +1,61 @@
+# Throwaway, never merged: what `accept` answers on each runner for a
+# connection its client reset while it waited in the listen queue.
+name: measure-accept-after-reset
+
+on:
+  push:
+    branches: [measure-accept-after-reset]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  measure:
+    name: measure (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-14, windows-latest, ubuntu-latest, ubuntu-24.04-arm]
+    defaults:
+      run:
+        shell: bash
+        working-directory: measure-accept
+    steps:
+      - name: The system's version
+        working-directory: .
+        run: |
+          uname -a
+          case "$(uname)" in
+            Darwin) sw_vers ;;
+            Linux) cat /etc/os-release ;;
+            *) cmd //c ver ;;
+          esac
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The pinned Rust toolchain
+        run: |
+          channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' ../rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          rustc -vV
+          cargo build
+          cargo build --release
+          cargo tree --depth 1
+
+      # What a library leaves in an address the kernel did not write can
+      # differ with the optimiser, so both builds are run.
+      - name: Measure, debug build
+        run: cargo run
+
+      - name: Measure, release build
+        if: ${{ !cancelled() }}
+        run: cargo run --release
