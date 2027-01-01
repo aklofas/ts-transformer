@@ -367,7 +367,13 @@ the server's yet: none of the limits above applies to it, no statistic counts
 it, and its receive buffer is set to 64 KiB only when it is accepted. The
 server asks for a queue of 4 096 connections; the system may cut that (Linux
 to `net.core.somaxconn`; macOS to `kern.ipc.somaxconn`, 128 unless it was
-raised; a Windows Server 2025 machine held 200 when measured). Each newcomer
+raised; a Windows Server 2025 machine held 200 when measured). Until the
+accept the system's own receive size applies, so the queue can hold memory in
+the kernel: on Linux 7.0, at its default of 131 072 bytes, a waiting
+connection whose client had sent all it could held about 114 KiB (measured
+with 50), which for 4 096 of them comes to about 460 MiB (by multiplication,
+not a bound). When the server stops, the connections still in the queue end
+without an answer, and no statistic counts them. Each newcomer
 waits its turn behind those ahead of it, and one that comes to a full queue is
 not taken: its client repeats the connect a second or more later, or gives up
 (measured on Linux, on loopback, against 2 048 clients that connect, send
@@ -558,7 +564,8 @@ has found that, and a newcomer that comes before it is refused. Before the
 close the server reads what has arrived, without a wait: only a client whose
 bytes arrive after that last read can be reset by the close. On Windows the
 server's side is shut while it reads on, so its stop then closes the
-connection in order: the client has every byte. On
+connection in order: the client has every byte. The stop does not wait for a
+last read, so bytes the client sent just before it can be left unread. On
 Windows the count of the bytes the client has not taken comes from the
 system's TCP statistics and has not been verified on a path that loses
 packets: if those count a byte sent again twice, a connection that has had
