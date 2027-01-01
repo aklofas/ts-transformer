@@ -3,9 +3,9 @@
 //! room.
 
 #[path = "../tests/support/certs.rs"]
-pub(super) mod certs;
+pub(crate) mod certs;
 #[path = "../tests/support/small_window.rs"]
-mod small_window;
+pub(crate) mod small_window;
 
 use std::cell::Cell;
 use std::io::{Read, Write};

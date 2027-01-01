@@ -3,11 +3,6 @@
 //! unsent bytes: the stall mark alone decides whether a reset is reported.
 //! The count is switched off here, so the rows run on every system.
 
-#[path = "../tests/support/certs.rs"]
-mod certs;
-#[path = "../tests/support/small_window.rs"]
-mod small_window;
-
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -18,7 +13,8 @@ use tst_test_helpers::timing::scaled;
 
 use super::{InnerStream, TcpTransport};
 use crate::TcpConfig;
-use certs::Certs;
+use crate::tls::write_out_tests::certs::Certs;
+use crate::tls::write_out_tests::small_window;
 
 /// How a receiver that has read the stream to its end ends its own side.
 #[derive(Clone, Copy, Debug)]
@@ -71,7 +67,9 @@ fn close_to_a_receiver_that_takes_everything(held: bool, end: ReceiverEnd, finis
     crate::close::no_count_for_test();
     let certs = Certs::new();
     let l = small_window::small_window_listener();
-    let url = certs.url(l.local_addr().unwrap().port());
+    // A small send buffer: the less the close has to write out, the
+    // further it stays from its bound on a slow machine.
+    let url = format!("{}&sndbuf=65536", certs.url(l.local_addr().unwrap().port()));
     let server = certs.server.clone();
     let (closing, close_begins) = mpsc::channel::<()>();
     let rx = thread::spawn(move || {
