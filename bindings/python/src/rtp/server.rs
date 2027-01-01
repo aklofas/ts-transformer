@@ -801,9 +801,10 @@ impl PyRtspServer {
     /// `ttl` defaults to 1 (link-local); `iface` may be set to a local
     /// IPv4 literal (`"192.168.1.50"`, for an IPv4 group) or an interface
     /// name (for an IPv6 group) to pin outgoing traffic to a specific NIC.
-    /// An IPv6 group works on Unix only, with or without `iface`. The
-    /// mount's socket is built after this call has returned: with an
-    /// interface the system cannot use, or an IPv6 group off Unix, the call
+    /// An IPv6 group works on Unix only, with or without `iface`. An
+    /// empty `iface`, or one with a space in it, raises `RtspError(MOUNT)`.
+    /// The mount's socket is built by a task the call starts and does not
+    /// wait for: with an interface the system cannot use, or an IPv6 group off Unix, the call
     /// still returns a handle, one error-level log line names the reason,
     /// and the mount sends nothing.
     ///

@@ -176,8 +176,9 @@ pub unsafe extern "C" fn tst_rtsp_server_add_unicast_mount(
 /// (e.g. `"192.168.1.50"`; an interface name cannot be used there), for an
 /// IPv6 group an interface name. Pass NULL to let the OS select the default
 /// multicast interface. An IPv6 group works on Unix only, with or without an
-/// interface. The mount's socket is built after this call has returned: with
-/// an interface the system cannot use, or an IPv6 group off Unix, the call
+/// interface. An empty `iface_name`, or one with a space in it, fails the
+/// call (`TST_E_RTSP_MOUNT`). The mount's socket is built by a task the call
+/// starts and does not wait for: with an interface the system cannot use, or an IPv6 group off Unix, the call
 /// still returns a handle, one error-level log line names the reason, and the
 /// mount sends nothing.
 ///

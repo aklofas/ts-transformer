@@ -1397,8 +1397,8 @@ connection only after your own `cancel()` (see
 Once closed, `close()` is quiet.
 
 `RtspServer.close()` runs the graceful `stop()` before it frees the server,
-so it takes as long as `stop()` (a parked `nextPublisher` does not hold it
-up). `RtspServer.stop(long)` ignores its argument (`gracefulShutdownDrainMs`
+so it takes as long as `stop()`, and up to 5 s more for the native runtime to
+shut down (a parked `nextPublisher` does not hold it up). `RtspServer.stop(long)` ignores its argument (`gracefulShutdownDrainMs`
 sets the wait): it is deprecated and removed in 0.12.0. `OpenCancel.close()`
 frees the object only.
 
@@ -2873,7 +2873,8 @@ try (RtspServer server = RtspServer.start(cfg);
     // (getPort() is the kernel's port when port 0 is used).
 }
 // close() performs a graceful Notice 5402 teardown of active sessions (it takes
-// as long as stop(), the drain included), then frees the native server.
+// as long as stop(), the drain included), then frees the native server, whose
+// runtime may take up to 5 s more to shut down.
 // MountHandle.close() frees only the handle wrapper — the mount continues to
 // serve until the server itself is closed.
 ```
