@@ -514,7 +514,7 @@ loses what TLS had not written, and `finish()` says so.
 
 `finish()` also reports a connection the receiver reset before the end of
 that wait, and one whose receiver kept sending past the close's limit
-(16 MiB or 16 384 reads), when bytes were still unsent (on macOS and
+(16 MiB, where a read counts as at least 1 KiB), when bytes were still unsent (on macOS and
 Windows, which give no such count: when the last send had met a full send
 buffer): `Broken`, or `ExplicitClose` after the caller's cancel. It cannot
 report what happens later. The kernel goes on sending what it holds after

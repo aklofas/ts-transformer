@@ -14,7 +14,7 @@
 //! | Key | Value | Default |
 //! |---|---|---|
 //! | `ttl` | 1..=255; applied to multicast sends only (a unicast send keeps the OS default) | 8 (multicast send) |
-//! | `iface` | the IPv4 address of a local interface; multicast URLs only. An `rtp://` transport refuses an interface name (`eth0`) and any `iface` for an IPv6 group when it opens; an RTSP server's IPv6 multicast mount takes an interface name | OS default |
+//! | `iface` | the IPv4 address of a local interface; multicast URLs only. An `rtp://` transport refuses an interface name (`eth0`) and any `iface` for an IPv6 group when it opens; an RTSP server's IPv6 multicast mount takes an interface name (IPv6 multicast mounts work on Unix only) | OS default |
 //! | `pkt_size` | TS payload bytes per datagram, the 12-byte RTP header added on top: a positive multiple of 188 up to [`MAX_PKT_SIZE`] (65 424) (send URLs only; rejected on receive URLs) | 1316 |
 //! | `ssrc` | u32 decimal or `0x`-prefixed hex | random |
 //! | `pt` | 1..=127, 33 rejected (MPEG-TS) | absent — required by `H264Receiver::listen` |
@@ -443,7 +443,7 @@ pub const URL_KEYS_RTP: &[QueryKey<RtpUrl, RtpUrlError>] = &[
         "iface",
         &[],
         "Multicast interface",
-        "the IPv4 address of a local interface; multicast URLs only. An `rtp://` transport refuses an interface name and any `iface` for an IPv6 group when it opens; an RTSP server's IPv6 multicast mount takes an interface name",
+        "the IPv4 address of a local interface; multicast URLs only. An `rtp://` transport refuses an interface name and any `iface` for an IPv6 group when it opens; an RTSP server's IPv6 multicast mount takes an interface name (IPv6 multicast mounts work on Unix only)",
         set_iface,
     ),
     QueryKey::new(

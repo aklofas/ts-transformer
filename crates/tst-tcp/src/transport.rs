@@ -713,10 +713,10 @@ impl Transport for TcpTransport {
     /// always 250 ms on Android and wherever else the system gives no
     /// round trip, so a sender on a long path gives up sooner there)
     /// or 5 s after the close began, discarding what the peer sends
-    /// meanwhile as it arrives (past 16 MiB or 4 096 reading passes, once
+    /// meanwhile as it arrives (past 16 MiB, counted as described below, once
     /// every 10 ms). It then shuts down the write side and reads on,
     /// discarding what the peer sends, until the peer's end of file, at most
-    /// 16 MiB or 16 384 reads, whichever comes first, the caller's cancel
+    /// 16 MiB, counted as described below, the caller's cancel
     /// (fired before the close or during it, seen within about one tick), or
     /// the bound (counted over `tcps://` from the last bytes the kernel took,
     /// never past those 5 s). A healthy receiver ends it at once on a local
@@ -758,7 +758,8 @@ impl Transport for TcpTransport {
     /// deliver: `Broken` (cause `Unspecified`) naming the TLS bytes it
     /// dropped at its bound, or the bytes the sender's kernel had not yet
     /// sent when the peer reset the connection or kept sending past the
-    /// close's limit (16 MiB or 16 384 reads). `Ok(())` otherwise, and after
+    /// close's limit (16 MiB, where a read counts as at least 1 KiB).
+    /// `Ok(())` otherwise, and after
     /// any earlier end. It never resets the connection itself.
     ///
     /// A receiver that writes megabytes in pieces of a few hundred bytes
