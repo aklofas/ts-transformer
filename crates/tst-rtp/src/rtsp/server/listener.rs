@@ -610,6 +610,22 @@ mod tests {
         assert!(lost_its_connection(&no_address), "{no_address}");
     }
 
+    /// A system out of descriptors or memory fails every accept until
+    /// something is freed: its codes are no lost connection, and the loop
+    /// pauses before it asks again.
+    #[test]
+    fn an_accept_out_of_resources_is_no_lost_connection() {
+        #[cfg(unix)]
+        let out_of_resources = [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM];
+        // WSAEMFILE, WSAENOBUFS
+        #[cfg(windows)]
+        let out_of_resources = [10024, 10055];
+        for code in out_of_resources {
+            let e = std::io::Error::from_raw_os_error(code);
+            assert!(!lost_its_connection(&e), "{e}");
+        }
+    }
+
     /// The token alone ends the listener on a hard cancel or Drop: the
     /// listening socket is closed while the drain still waits for a session
     /// task that outlives the cancel, not when the task returns.
