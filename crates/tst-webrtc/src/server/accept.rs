@@ -542,7 +542,7 @@ mod tests {
     /// an IPv6 listener's queue: its connections have no IP address either.
     #[cfg(unix)]
     #[test]
-    fn connections_without_an_address_are_passed_over_without_a_wait() {
+    fn connections_without_an_address_are_passed_over_without_a_wait_loopback() {
         use std::os::fd::OwnedFd;
         use std::os::unix::net::{UnixListener, UnixStream};
 

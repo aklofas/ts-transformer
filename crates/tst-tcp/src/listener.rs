@@ -445,7 +445,7 @@ mod without_an_address_tests {
     /// hands out such a connection when it was reset in an IPv6 listener's
     /// queue: its connections have no IP address either.
     #[test]
-    fn accept_passes_over_connections_without_an_address() {
+    fn accept_passes_over_connections_without_an_address_loopback() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s");
         let queue = UnixListener::bind(&path).unwrap();
