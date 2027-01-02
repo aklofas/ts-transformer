@@ -536,6 +536,44 @@ mod tests {
         assert!(waits.iter().all(|&w| w >= 50));
     }
 
+    /// An accepted connection is blocking: a read waits for its timeout. And
+    /// a child process does not inherit it: the connection ends when the
+    /// server closes it, while the child still runs.
+    #[cfg(unix)]
+    #[test]
+    fn an_accepted_connection_is_blocking_and_not_inherited_loopback() {
+        use std::process::{Command, Stdio};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (mut stream, _) = accept(&listener).unwrap().expect("it has an address");
+
+        stream
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let begun = Instant::now();
+        let nothing = stream.read(&mut [0u8; 1]);
+        let waited = begun.elapsed();
+        assert!(
+            nothing.is_err() && waited >= Duration::from_millis(50),
+            "the read did not wait: {nothing:?} after {waited:?}"
+        );
+
+        // Runs until its input is closed.
+        let mut child = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        drop(stream);
+        let end = client.read(&mut [0u8; 1]);
+        assert!(
+            matches!(end, Ok(0)),
+            "a child process holds the connection: {end:?}"
+        );
+        drop(child.stdin.take());
+        child.wait().unwrap();
+    }
+
     /// Connections without an address are closed and passed over without a
     /// wait between them. A Unix-domain listener behind the TCP type stands
     /// in for macOS, which hands out such a connection when it was reset in
