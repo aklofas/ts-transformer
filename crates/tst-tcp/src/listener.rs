@@ -452,16 +452,21 @@ mod without_an_address_tests {
         queue.set_nonblocking(true).unwrap();
         let mut listener = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         listener.inner = StdTcpListener::from(OwnedFd::from(queue));
-        let clients = [(); 2].map(|()| UnixStream::connect(&path).unwrap());
+        // The timeout is set before the accept can close the other end: macOS
+        // refuses a socket option after that.
+        let clients = [(); 2].map(|()| {
+            let client = UnixStream::connect(&path).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            client
+        });
 
         let cancel = listener.cancel_handle();
         let accept = std::thread::spawn(move || listener.accept_blocking().map(drop));
         // An accept that fails for the first drops the listener, which
         // resets the second: the accept's result below tells of it.
         for mut client in clients {
-            client
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
             let end = client.read(&mut [0u8; 1]);
             let closed = match &end {
                 Ok(n) => *n == 0,

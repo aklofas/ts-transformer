@@ -551,28 +551,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s");
         let listener = UnixListener::bind(&path).unwrap();
+        let bound = tst_test_helpers::timing::scaled(Duration::from_millis(1500));
+        // The timeout is set before the thread can close the other end:
+        // macOS refuses a socket option after that.
         let clients: Vec<_> = (0..QUEUED)
-            .map(|_| UnixStream::connect(&path).unwrap())
+            .map(|_| {
+                let client = UnixStream::connect(&path).unwrap();
+                client.set_read_timeout(Some(bound)).unwrap();
+                client
+            })
             .collect();
 
         let srv = crate::WhepServer::bind("whep://127.0.0.1:0").unwrap();
         let begun = Instant::now();
-        let bound = tst_test_helpers::timing::scaled(Duration::from_millis(1500));
         let thread = AcceptThread::spawn(
             TcpListener::from(OwnedFd::from(listener)),
             Arc::clone(&srv.shared),
         )
         .unwrap();
         for (i, mut client) in clients.into_iter().enumerate() {
-            let left = bound.saturating_sub(begun.elapsed());
-            client
-                .set_read_timeout(Some(left.max(Duration::from_millis(1))))
-                .unwrap();
             let end = client.read(&mut [0u8; 1]);
+            let after = begun.elapsed();
             assert!(
-                matches!(end, Ok(0)),
-                "connection {i} is not closed after {:?}: {end:?}",
-                begun.elapsed()
+                matches!(end, Ok(0)) && after < bound,
+                "connection {i} is not closed within {bound:?}: {end:?} after {after:?}"
             );
         }
 
