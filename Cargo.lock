@@ -3049,6 +3049,7 @@ dependencies = [
  "getrandom 0.4.3",
  "rcgen",
  "rustls",
+ "socket2",
  "str0m",
  "subtle",
  "tempfile",
