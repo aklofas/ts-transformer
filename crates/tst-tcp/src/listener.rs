@@ -182,7 +182,19 @@ impl TcpListener {
             // Through `socket2`, which zeroes the address before the call:
             // std's `accept` reads what nobody wrote there, and answers an
             // error or panics by what it finds.
-            match SockRef::from(&self.inner).accept() {
+            let answer = SockRef::from(&self.inner).accept();
+            match &answer {
+                Ok((_, peer)) => {
+                    eprintln!("TRACE tcp accept ok address={}", peer.as_socket().is_some())
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => eprintln!(
+                    "TRACE tcp accept error kind={:?} os={:?}",
+                    e.kind(),
+                    e.raw_os_error()
+                ),
+            }
+            match answer {
                 Ok((sock, peer)) => match peer.as_socket() {
                     Some(peer) => break (std::net::TcpStream::from(sock), peer),
                     // Already gone: macOS hands out a connection that was

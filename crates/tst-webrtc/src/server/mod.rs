@@ -683,7 +683,14 @@ impl WhepServer {
         }
         // A connection wakes the accept thread out of accept(); it sees the
         // flag and exits.
-        if let Err(e) = TcpStream::connect_timeout(&reachable(self.local), STOP_CONNECT_TIMEOUT) {
+        let begun = std::time::Instant::now();
+        let woken = TcpStream::connect_timeout(&reachable(self.local), STOP_CONNECT_TIMEOUT);
+        eprintln!(
+            "TRACE whep stop wake took={:?} error={:?}",
+            begun.elapsed(),
+            woken.as_ref().err().map(|e| (e.kind(), e.raw_os_error()))
+        );
+        if let Err(e) = woken {
             warn!(error = %e, "WHEP server stop: could not wake the accept thread");
         }
         true

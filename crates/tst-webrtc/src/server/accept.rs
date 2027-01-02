@@ -238,6 +238,12 @@ fn accept(listener: &TcpListener) -> io::Result<Option<(TcpStream, SocketAddr)>>
     Ok(peer.as_socket().map(|peer| (socket.into(), peer)))
 }
 
+/// The time since the first call of this process.
+fn trace_clock() -> Duration {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
+}
+
 /// Accepts connections until the shutdown flag is set.
 ///
 /// A failed `accept()` (out of descriptors, an aborted connection) never
@@ -250,13 +256,33 @@ fn run(listener: &TcpListener, shared: &Arc<Shared>) {
     let mut backoff = None;
     loop {
         let accepted = accept(listener);
+        match &accepted {
+            Ok(Some((_, peer))) => eprintln!(
+                "TRACE whep accept ok port={} at={:?}",
+                peer.port(),
+                trace_clock()
+            ),
+            Ok(None) => eprintln!("TRACE whep accept no-address at={:?}", trace_clock()),
+            Err(e) => eprintln!(
+                "TRACE whep accept error kind={:?} os={:?} at={:?}",
+                e.kind(),
+                e.raw_os_error(),
+                trace_clock()
+            ),
+        }
         if shared.shutdown.load(Ordering::Acquire) {
             return;
         }
         match accepted {
             Ok(Some((stream, peer))) => {
                 backoff = None;
+                let begun = Instant::now();
                 serve(stream, peer, shared);
+                eprintln!(
+                    "TRACE whep served port={} took={:?}",
+                    peer.port(),
+                    begun.elapsed()
+                );
             }
             Ok(None) => debug!("WHEP accept: the connection was already gone"),
             // std's accept retries this itself, socket2's does not.
@@ -264,6 +290,7 @@ fn run(listener: &TcpListener, shared: &Arc<Shared>) {
             Err(e) => {
                 let wait = next_backoff(backoff);
                 backoff = Some(wait);
+                eprintln!("TRACE whep pause ms={}", wait.as_millis());
                 debug!(error = %e, ?wait, "WHEP accept failed");
                 let end = Instant::now() + wait;
                 loop {

@@ -612,6 +612,7 @@ fn a_connection_reset_in_the_queue_does_not_fail_the_accept_of_the_next() {
                 .accept_blocking()
                 .unwrap_or_else(|e| panic!("accept {i}: {e:?}"))
         })
+        .inspect(|t| eprintln!("TRACE tcp handed out ordinary={}", t.peer() == next_addr))
         .find(|t| t.peer() == next_addr)
         .expect("the ordinary connection is handed out");
     let mut buf = [0u8; 1024];

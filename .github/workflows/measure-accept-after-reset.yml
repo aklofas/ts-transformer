@@ -17,9 +17,7 @@ env:
   TST_REQUIRE_IPV6: '1'
   ROUNDS: '20'
   FILTER: >-
-    (package(=tst-tcp) & test(=listener::without_an_address_tests::accept_passes_over_connections_without_an_address))
-    + (package(=tst-webrtc) & test(=server::accept::tests::connections_without_an_address_are_passed_over_without_a_wait))
-    + (package(=tst-tcp) & test(=a_connection_reset_in_the_queue_does_not_fail_the_accept_of_the_next))
+    (package(=tst-tcp) & test(=a_connection_reset_in_the_queue_does_not_fail_the_accept_of_the_next))
     + (package(=tst-webrtc) & test(=accept::connections_reset_in_the_queue_do_not_hold_up_the_next_request))
 
 jobs:

@@ -39,26 +39,31 @@ fn connections_reset_in_the_queue_do_not_hold_up_the_next_request() {
         Err(e) => return skip_unless_required("IPV6", format!("no IPv6 loopback bind: {e}")),
     };
     let addr: SocketAddr = srv.local_addr();
+    let begun = Instant::now();
+    let step = |what: &str| eprintln!("TRACE step {what} at={:?}", begun.elapsed());
 
     // The accept thread takes connections in order and waits for the rest
     // of this one's request, so those below stay in the queue.
     let mut first = TcpStream::connect(addr).unwrap();
     let (head, rest) = REQUEST.split_at(REQUEST.len() - 2);
     first.write_all(head).unwrap();
-    for _ in 0..RESETS {
+    for i in 0..RESETS {
         let gone = TcpStream::connect(addr).unwrap();
         socket2::SockRef::from(&gone)
             .set_linger(Some(Duration::ZERO))
             .unwrap();
         drop(gone);
+        step(&format!("reset-{i}"));
     }
     // Loopback delivers in order: once this one is connected, the resets
     // before it have reached the listener.
     let mut next = TcpStream::connect(addr).unwrap();
     next.write_all(REQUEST).unwrap();
+    step("request-sent");
 
     first.write_all(rest).unwrap();
     assert_eq!(status(first, Duration::from_secs(5)), Ok(204));
+    step("first-answered");
     let asked = Instant::now();
     let bound = scaled(Duration::from_secs(2));
     assert_eq!(
@@ -67,6 +72,10 @@ fn connections_reset_in_the_queue_do_not_hold_up_the_next_request() {
         "the request behind {RESETS} reset connections, after {:?}",
         asked.elapsed()
     );
+    step("next-answered");
     // The server still takes connections.
     TcpStream::connect(addr).expect("the signalling port is open");
+    step("last-connected");
+    drop(srv);
+    step("server-dropped");
 }
