@@ -30,6 +30,9 @@ fn main() {
     reset(TcpStream::connect(to).unwrap());
     std::thread::sleep(Duration::from_millis(100));
 
-    println!("{:?}", listener.accept().map(|(_, from)| from));
-    println!("{:?}", listener.accept().map(|(_, from)| from)); // panics
+    // Nothing may run between the two calls: it could overwrite what the
+    // first one left on the stack, and the second would return an error.
+    let first = listener.accept();
+    let second = listener.accept(); // panics
+    println!("{first:?}\n{second:?}");
 }

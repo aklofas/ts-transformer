@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-26, ubuntu-latest]
+        runner: [macos-15, macos-26, ubuntu-latest, ubuntu-24.04-arm]
     defaults:
       run:
         shell: bash
@@ -44,26 +44,6 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --no-self-update
           echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
 
-      - name: Build
-        run: |
-          rustc -vV
-          cargo build --locked --bin servers
-          cargo build --locked --release --bin servers
-          cargo build --locked --profile release-default --bin servers
-
-      # What std finds in an address the kernel did not write is what the
-      # stack held, which differs with the optimiser: every build is run.
-      - name: The servers, debug build
-        run: cargo run --locked --bin servers -- deep
-
-      - name: The servers, the repository's release build
-        if: ${{ !cancelled() }}
-        run: cargo run --locked --release --bin servers -- deep
-
-      - name: The servers, a default release build
-        if: ${{ !cancelled() }}
-        run: cargo run --locked --profile release-default --bin servers -- deep
-
       - name: std alone
         if: ${{ !cancelled() && runner.os != 'Windows' }}
         run: |
@@ -72,7 +52,7 @@ jobs:
             rustc "+$toolchain" -V
             for level in 0 1 2 3; do
               rustc "+$toolchain" --edition 2024 -C opt-level=$level -o minimal minimal.rs
-              for time in 1 2 3; do
+              for time in 1 2 3 4 5 6 7 8 9 10; do
                 code=0
                 ./minimal > minimal.txt 2>&1 || code=$?
                 echo "ALONE $toolchain opt-level=$level exit=$code: $(tail -n 4 minimal.txt | tr '\n' ' ')"
