@@ -17,7 +17,8 @@ use crate::segment_policy::{Segment, SegmentPolicy};
 /// The media playlist's on-disk name under `output_dir`.
 pub(crate) const PLAYLIST_FILENAME: &str = "playlist.m3u8";
 /// Staging name for the atomic playlist rewrite (see
-/// [`Segmenter::write_playlist`]); never served, purged on construction.
+/// [`Segmenter::write_playlist`]); never served, purged by
+/// [`Segmenter::purge_stale`].
 const PLAYLIST_TMP_FILENAME: &str = "playlist.m3u8.tmp";
 
 /// Reads of the publisher's counters that need no lock: the segmenter and the
@@ -101,16 +102,10 @@ struct OpenFile {
 }
 
 impl Segmenter {
+    /// Opens the output directory, creating it when it is missing, and leaves
+    /// what is in it: see [`Self::purge_stale`].
     pub(crate) fn new_at(config: &HlsConfig, now: Instant) -> Result<Self, HlsError> {
-        // Ensure output_dir exists.
         let dir = std::sync::Arc::new(crate::secure_fs::OutputDir::open(&config.output_dir)?);
-
-        // Clean up stale segments + playlist from prior runs (best-effort).
-        dir.remove_matching(|name| {
-            (name.starts_with("segment_") && name.ends_with(".ts"))
-                || name == PLAYLIST_FILENAME
-                || name == PLAYLIST_TMP_FILENAME
-        });
 
         Ok(Self {
             dir,
@@ -122,6 +117,18 @@ impl Segmenter {
             #[cfg(test)]
             during_cut: None,
         })
+    }
+
+    /// Delete the segments and the playlist of an earlier publisher (best
+    /// effort), before the first push. A step of its own because these may be
+    /// the files of a running publisher, which a build that is then refused
+    /// must not touch.
+    pub(crate) fn purge_stale(&self) {
+        self.dir.remove_matching(|name| {
+            (name.starts_with("segment_") && name.ends_with(".ts"))
+                || name == PLAYLIST_FILENAME
+                || name == PLAYLIST_TMP_FILENAME
+        });
     }
 
     /// Append TS bytes to the current segment (opens one at `now` if none).
@@ -669,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_playlist_temp_file_is_purged_on_construction() {
+    fn a_stale_playlist_and_its_temp_file_are_purged() {
         let dir = tmpdir();
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("playlist.m3u8.tmp"), b"stale").unwrap();
@@ -678,7 +685,8 @@ mod tests {
             output_dir: dir.clone(),
             ..HlsConfig::default()
         };
-        let _s = Segmenter::new(cfg).unwrap();
+        let s = Segmenter::new(cfg).unwrap();
+        s.purge_stale();
         assert!(!dir.join("playlist.m3u8.tmp").exists());
         assert!(!dir.join("playlist.m3u8").exists());
     }

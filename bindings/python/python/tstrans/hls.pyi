@@ -513,11 +513,11 @@ class HlsPublisherBuilder:
         Raises ``HlsError`` (``BIND_FAILED`` / ``INVALID_CONFIG`` /
         ``TLS_DISABLED``) per the failure. The builder keeps its settings,
         also after a refused build: another ``build()`` builds another
-        publisher with them. ``build()`` first deletes every
-        ``segment_*.ts`` and the ``playlist.m3u8`` in the output directory
-        and binds after that, so a second ``build()`` with the same directory
-        deletes a running publisher's files, also when it then raises
-        ``BIND_FAILED``.
+        publisher with them. ``build()`` deletes every ``segment_*.ts`` and
+        the ``playlist.m3u8`` in the output directory once the server has
+        started, or at once without one, so a refused ``build()`` deletes
+        nothing, but a second one that succeeds with the same directory
+        deletes a running publisher's files.
         """
         ...
 

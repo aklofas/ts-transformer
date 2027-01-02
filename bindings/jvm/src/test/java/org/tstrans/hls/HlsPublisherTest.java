@@ -154,12 +154,16 @@ class HlsPublisherTest {
 
     @Test
     void bindFailedOnOccupiedPort(@TempDir Path dir) throws Exception {
+        Path segment = Files.writeString(dir.resolve("segment_00000.ts"), "a segment");
+        Path playlist = Files.writeString(dir.resolve("playlist.m3u8"), "a playlist");
         try (ServerSocket occupied = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
             int port = occupied.getLocalPort();
             HlsException e = expectBuildFailure(HlsPublisher.builder()
                 .bind("127.0.0.1:" + port).outputDir(dir.toString()));
             assertEquals(HlsException.Kind.BIND_FAILED, e.kind());
         }
+        assertEquals("a segment", Files.readString(segment));
+        assertEquals("a playlist", Files.readString(playlist));
     }
 
     @Test

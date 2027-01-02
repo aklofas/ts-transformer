@@ -143,9 +143,9 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_bind(
 
 /// Set the filesystem directory for `.ts` segments + `playlist.m3u8`.
 ///
-/// Give each publisher its own: building one first deletes every
-/// `segment_*.ts` and the `playlist.m3u8` already in the directory, also
-/// when the build then fails to bind.
+/// Give each publisher its own: a build that succeeds deletes every
+/// `segment_*.ts` and the `playlist.m3u8` already in the directory; one that
+/// fails deletes nothing.
 ///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null, or
 /// `TST_E_HLS_CONFIG` if `path` is null / not valid UTF-8.

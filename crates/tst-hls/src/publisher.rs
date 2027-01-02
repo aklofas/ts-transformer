@@ -96,6 +96,14 @@ impl HlsPublisher {
         } else {
             None
         };
+        // Last, when nothing can refuse the build any more. The server may
+        // answer already, but it names and serves only what this publisher
+        // has written.
+        state
+            .lock()
+            .expect("HlsPublisher poisoned")
+            .segmenter
+            .purge_stale();
 
         Ok(Self {
             state,
@@ -1067,6 +1075,92 @@ mod tests {
         assert!(s.contains("video/mp2t"));
 
         p.finish().unwrap();
+    }
+
+    /// The names and bytes of the files in `dir`, in order of name.
+    fn files_in(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                let name = e.file_name().into_string().unwrap();
+                (name, std::fs::read(e.path()).unwrap())
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// The address is taken by a publisher that writes to the same directory:
+    /// the refused build leaves that publisher's files alone, and its server
+    /// still has them to give.
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_build_whose_bind_is_refused_deletes_nothing() {
+        use std::io::{Read, Write};
+
+        let dir = tmpdir("bind-refused");
+        let config = |bind| HlsConfig {
+            output_dir: dir.clone(),
+            bind,
+            ..HlsConfig::default()
+        };
+        let mut first = HlsPublisher::with_config(config("127.0.0.1:0".parse().unwrap())).unwrap();
+        first.push_ts(&[0x47u8; 376]).unwrap();
+        first.cut_segment().unwrap();
+        let addr = first.local_addr().unwrap();
+        let before = files_in(&dir);
+        let names: Vec<&str> = before.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["playlist.m3u8", "segment_00000.ts"]);
+
+        let refused = HlsPublisher::with_config(config(addr)).err();
+        assert!(
+            matches!(refused, Some(HlsError::BindFailed(_))),
+            "{refused:?}"
+        );
+        assert_eq!(files_in(&dir), before);
+
+        let mut sock = std::net::TcpStream::connect(addr).unwrap();
+        sock.write_all(b"GET /segment_00000.ts HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut resp = Vec::new();
+        sock.read_to_end(&mut resp).unwrap();
+        assert!(resp.starts_with(b"HTTP/1.1 200 OK"), "the first server");
+        first.finish().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What an earlier publisher left goes when a build succeeds, with a
+    /// server and without one; a file that is not a publisher's stays.
+    #[test]
+    fn a_build_that_succeeds_empties_the_output_directory() {
+        for serve in [false, cfg!(feature = "serve")] {
+            let dir = tmpdir(if serve { "stale-served" } else { "stale" });
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in [
+                "segment_00000.ts",
+                "segment_00007.ts",
+                "playlist.m3u8",
+                "playlist.m3u8.tmp",
+                "notes.txt",
+            ] {
+                std::fs::write(dir.join(name), b"stale").unwrap();
+            }
+            let p = HlsPublisher::with_config(HlsConfig {
+                output_dir: dir.clone(),
+                bind: "127.0.0.1:0".parse().unwrap(),
+                serve,
+                ..HlsConfig::default()
+            })
+            .unwrap();
+            assert_eq!(
+                files_in(&dir),
+                [("notes.txt".to_string(), b"stale".to_vec())],
+                "serve: {serve}"
+            );
+            drop(p);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
