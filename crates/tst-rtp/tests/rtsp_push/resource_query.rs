@@ -158,3 +158,69 @@ fn a_control_spelled_like_the_mounts_last_segment_is_found_behind_a_query() {
     assert_eq!(publisher.teardown("/pub/cam?key=abc"), 200);
     server.stop().ok();
 }
+
+/// A push URL with a query and no path: the request lines this library's
+/// client sends.
+#[test]
+fn a_push_url_without_a_path_sends_its_control_behind_the_query() {
+    let (port, peer) = recording_publish_peer();
+    let url = format!("rtsp://127.0.0.1:{port}?token=abc");
+    let builder = RtspClientBuilder::new(&url)
+        .unwrap()
+        .no_auto_keepalive(true);
+    let push = RtspPush::connect(builder, &PushDescription::Mp2t).unwrap();
+    push.close().unwrap();
+    let uri = format!("rtsp://127.0.0.1:{port}?token=abc");
+    assert_eq!(
+        peer.join().unwrap(),
+        [
+            format!("ANNOUNCE {uri} RTSP/1.0"),
+            format!("SETUP {uri}/streamid=0 RTSP/1.0"),
+            format!("RECORD {uri} RTSP/1.0"),
+            format!("TEARDOWN {uri} RTSP/1.0"),
+        ]
+    );
+}
+
+/// What a push to the mount at `/` of this library's server gives for
+/// `rtsp://<server><tail>`.
+fn push_to_the_root_mount(tail: &str, desc: &PushDescription) -> Result<(), String> {
+    use tst_rtp::RtspServer;
+
+    let server = RtspServer::bind("rtsp://127.0.0.1:0").unwrap();
+    server.add_publish_mount("/").unwrap();
+    server.start().unwrap();
+    let port = server.local_addr().unwrap().port();
+    let url = format!("rtsp://127.0.0.1:{port}{tail}");
+    let pushed = RtspPush::connect(RtspClientBuilder::new(&url).unwrap(), desc)
+        .map_err(|e| format!("{e:?}"))
+        .and_then(|push| push.close().map_err(|e| format!("close: {e:?}")));
+    server.stop().ok();
+    pushed
+}
+
+/// The URLs that reach the mount at `/` with the path's `/` written.
+#[test]
+fn a_push_with_a_query_behind_the_root_path_reaches_the_root_mount() {
+    for tail in ["", "/", "/?token=abc", "/?token=a/b"] {
+        let got = push_to_the_root_mount(tail, &PushDescription::Mp2t);
+        assert_eq!(got, Ok(()), "push to rtsp://host{tail}");
+    }
+}
+
+/// The same mount, the URL's path left out: the query is no part of the
+/// path, and each media's control is found behind it.
+#[test]
+fn a_push_with_a_query_and_no_path_reaches_the_root_mount() {
+    for desc in [PushDescription::Mp2t, elementary(true)] {
+        let got = push_to_the_root_mount("?token=abc", &desc);
+        assert_eq!(got, Ok(()), "push of {desc:?} to rtsp://host?token=abc");
+    }
+}
+
+/// A query that holds a `/` of its own, behind no path.
+#[test]
+fn a_push_with_a_slash_in_its_query_and_no_path_reaches_the_root_mount() {
+    let got = push_to_the_root_mount("?token=a/b", &PushDescription::Mp2t);
+    assert_eq!(got, Ok(()), "push to rtsp://host?token=a/b");
+}

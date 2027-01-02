@@ -96,6 +96,14 @@ impl HlsPublisher {
         } else {
             None
         };
+        // Last, when nothing can refuse the build any more. The server may
+        // answer already, but it names and serves only what this publisher
+        // has written.
+        state
+            .lock()
+            .expect("HlsPublisher poisoned")
+            .segmenter
+            .purge_stale();
 
         Ok(Self {
             state,
@@ -471,6 +479,97 @@ mod tests {
                 assert_eq!(publisher.hls_stats().forced_cuts, 0, "{what}");
             }
         }
+    }
+
+    /// Every 100 ms for `total_ms`, one picture (a keyframe every 2 s), which
+    /// the muxer refuses while its time is in `refused`, and one KLV unit,
+    /// under a 2 s target. Returns what is listed: each segment's length, the
+    /// time it was open on the clock, and which ones are marked discontinuous.
+    fn with_pictures_refused(
+        label: &str,
+        total_ms: u64,
+        refused: std::ops::Range<u64>,
+    ) -> (Vec<u64>, Vec<u64>, Vec<usize>) {
+        use tst_core::mpegts::common::Pts90khz;
+        let (p, clock) = scripted(label, ms(2000));
+        let state = Arc::clone(&p.state);
+        let shell = mux_shell(p);
+        let t0 = *clock.lock().unwrap();
+        let (mut opened, mut open_for) = (None, Vec::new());
+        for at in (0..=total_ms).step_by(100) {
+            *clock.lock().unwrap() = t0 + ms(at);
+            let pts = Pts90khz::from_millis(at as i64);
+            let mut closed = |opens: bool| {
+                if listed(&state).len() > open_for.len() {
+                    open_for.push(at - opened.take().unwrap());
+                }
+                if opens {
+                    opened.get_or_insert(at);
+                }
+            };
+            let accepted = !refused.contains(&at);
+            let nal: &[u8] = if accepted {
+                &[0, 0, 0, 1, 0x65, 0x88, 0x84, 0]
+            } else {
+                &[0xAB; 64]
+            };
+            let pushed = shell.push_video(nal, pts, at % 2000 == 0);
+            assert_eq!(pushed.is_ok(), accepted, "{pushed:?}");
+            closed(accepted);
+            shell.push_klv(&KLV, pts, 0).unwrap();
+            closed(true);
+        }
+        let lengths = listed(&state);
+        let marked = {
+            let s = state.lock().unwrap();
+            let segments = s.segmenter.visible_segments().iter().enumerate();
+            segments
+                .filter(|(_, s)| s.discontinuity)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        shell.finish().unwrap();
+        (lengths, open_for, marked)
+    }
+
+    /// Pictures that the muxer refuses do not rest the publisher's clock: a
+    /// stream of metadata beside them is cut like one without video.
+    #[test]
+    fn metadata_beside_refused_pictures_alone_is_cut_by_the_clock() {
+        let (lengths, open_for, marked) = with_pictures_refused("all-refused", 60_000, 0..60_001);
+        assert_eq!(lengths, [2000; 30]);
+        assert_eq!(open_for, lengths);
+        assert!(marked.is_empty(), "{marked:?}");
+    }
+
+    /// Pictures refused from 3 s to 15 s: the segments go on. The clock cuts
+    /// at the target, and the next refused picture answers that cut with one
+    /// of its own, 100 ms on; the video that returns stands behind a mark.
+    #[test]
+    fn a_run_of_refused_pictures_does_not_stop_the_segments() {
+        let (lengths, open_for, marked) =
+            with_pictures_refused("run-refused", 20_000, 3000..15_000);
+        assert_eq!(
+            lengths,
+            [
+                2000, 1700, 2000, 100, 2000, 100, 2000, 100, 2000, 100, 2000, 100, 2400, 2400
+            ]
+        );
+        // The last segment begun without video is open from 14.2 s.
+        let mut open = lengths.clone();
+        open[12] = 3200;
+        assert_eq!(open_for, open);
+        assert_eq!(marked, [4, 6, 8, 10, 12]);
+    }
+
+    /// The same when no picture is accepted again.
+    #[test]
+    fn refused_pictures_to_the_end_do_not_stop_the_segments() {
+        let (lengths, open_for, _) = with_pictures_refused("rest-refused", 60_000, 3000..60_001);
+        assert_eq!(open_for, lengths);
+        assert!(lengths.iter().all(|&l| l <= 2000), "{lengths:?}");
+        let covered: u64 = lengths.iter().sum();
+        assert!(covered >= 58_000, "{covered} ms listed of 60 000");
     }
 
     /// 30 frames a second, a keyframe every 2 s; the segment is given up at
@@ -1067,6 +1166,93 @@ mod tests {
         assert!(s.contains("video/mp2t"));
 
         p.finish().unwrap();
+    }
+
+    /// The names and bytes of the files in `dir`, in order of name.
+    fn files_in(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                let name = e.file_name().into_string().unwrap();
+                (name, std::fs::read(e.path()).unwrap())
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// The address is taken by a publisher that writes to the same directory:
+    /// the refused build leaves that publisher's files alone, and its server
+    /// still has them to give.
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_build_whose_bind_is_refused_deletes_nothing() {
+        use std::io::{Read, Write};
+
+        let dir = tmpdir("bind-refused");
+        let config = |bind| HlsConfig {
+            output_dir: dir.clone(),
+            bind,
+            ..HlsConfig::default()
+        };
+        let mut first = HlsPublisher::with_config(config("127.0.0.1:0".parse().unwrap())).unwrap();
+        first.push_ts(&[0x47u8; 376]).unwrap();
+        first.cut_segment().unwrap();
+        let addr = first.local_addr().unwrap();
+        let before = files_in(&dir);
+        let names: Vec<&str> = before.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["playlist.m3u8", "segment_00000.ts"]);
+
+        let refused = HlsPublisher::with_config(config(addr)).err();
+        assert!(
+            matches!(refused, Some(HlsError::BindFailed(_))),
+            "{refused:?}"
+        );
+        assert_eq!(files_in(&dir), before);
+
+        let mut sock = std::net::TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        sock.write_all(b"GET /segment_00000.ts HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut resp = Vec::new();
+        sock.read_to_end(&mut resp).unwrap();
+        assert!(resp.starts_with(b"HTTP/1.1 200 OK"), "the first server");
+        first.finish().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What an earlier publisher left goes when a build succeeds, with a
+    /// server and without one; a file that is not a publisher's stays.
+    #[test]
+    fn a_build_that_succeeds_empties_the_output_directory() {
+        for serve in [false, cfg!(feature = "serve")] {
+            let dir = tmpdir(if serve { "stale-served" } else { "stale" });
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in [
+                "segment_00000.ts",
+                "segment_00007.ts",
+                "playlist.m3u8",
+                "playlist.m3u8.tmp",
+                "notes.txt",
+            ] {
+                std::fs::write(dir.join(name), b"stale").unwrap();
+            }
+            let p = HlsPublisher::with_config(HlsConfig {
+                output_dir: dir.clone(),
+                bind: "127.0.0.1:0".parse().unwrap(),
+                serve,
+                ..HlsConfig::default()
+            })
+            .unwrap();
+            assert_eq!(
+                files_in(&dir),
+                [("notes.txt".to_string(), b"stale".to_vec())],
+                "serve: {serve}"
+            );
+            drop(p);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

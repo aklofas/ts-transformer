@@ -681,8 +681,8 @@ distinct bind port if each runs its own server, or `no_server()`) — two publis
 same directory will clobber each other's segment numbering and playlist.
 
 One publisher instance is one presentation. A new instance at the same
-output directory deletes the previous files, also when its server then fails to
-bind, and restarts
+output directory deletes the previous files once its server has started (one
+whose server cannot bind deletes nothing) and restarts
 `#EXT-X-MEDIA-SEQUENCE` at 0, and the segment names begin again at
 `segment_00000.ts`. A cache in front of it can then answer with a segment of
 the instance before, so serve each instance under a new URL (another port, or

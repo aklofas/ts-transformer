@@ -127,8 +127,8 @@ impl MuxPublisherStatsHandle {
 ///    source that repeats a timeline shorter than the segment (longer than
 ///    1 s), which never falls behind the segment's start. A restart that
 ///    lands between that AU and the highest one, or that follows a
-///    timeline's only AU and a cut of the caller's, is not told from
-///    reordering.
+///    timeline's only AU and a cut of the caller's or one made for a refused
+///    AU (below), is not told from reordering.
 ///
 ///    After a cut of the caller's ([`MuxPublisher::cut_segment`]) the shell
 ///    has no segment open. Such a step back is a reset there too: what the
@@ -136,7 +136,8 @@ impl MuxPublisherStatsHandle {
 ///    (a cut with a zero duration), and the segment this AU opens is
 ///    marked discontinuous. A jump forward there is not marked, unless the
 ///    publisher has ended a segment by itself since the last AU: the segment
-///    it opens is listed as the next one of the same timeline.
+///    it opens is listed as the next one of the same timeline. The
+///    same holds behind a cut that was made for a refused AU.
 ///
 ///    The 1 s is also the presentation-reorder limit. When a cut opens a
 ///    segment on an AU whose decode-order successors present more than 1 s
@@ -151,12 +152,13 @@ impl MuxPublisherStatsHandle {
 /// AU, with no open segment yet, opens the first segment without a
 /// zero-duration cut.
 ///
-/// When `min` is `Some`, every video AU first calls
-/// [`Publisher::keyframe_driven`]: nothing is closed, and the publisher
-/// learns that explicit cuts drive segmentation. Metadata or audio pushed
-/// before the first AU stays in segment 0, which the shell cuts once its
-/// media span from the first video AU reaches `min`. A stream without video
-/// sends no such signal and keeps the publisher's own rule.
+/// When `min` is `Some`, [`Publisher::keyframe_driven`] comes before the
+/// first bytes of every video AU, so never for one the muxer refuses:
+/// nothing is closed, and the publisher learns that explicit cuts drive
+/// segmentation. Metadata or audio pushed before the first AU stays in
+/// segment 0, which the shell cuts once its media span from the first video
+/// AU reaches `min`. A stream without video sends no such signal and keeps
+/// the publisher's own rule.
 ///
 /// When video stops and the publisher cuts by itself meanwhile, or when it
 /// gives up a segment ([`Publisher::forced_cuts`] counts both), the next AU, a
@@ -169,11 +171,14 @@ impl MuxPublisherStatsHandle {
 /// PAT and PMT too. Used on its own, this transport does not ask, and the
 /// publisher cuts when the bytes reach it.
 ///
-/// `last_video_pts` and the open segment's start are recorded when the hook
-/// runs, before the muxer push. A push the muxer then rejects (a full
-/// buffer, a malformed NAL) therefore still advances them, and a following
-/// explicit cut writes an `#EXTINF` that runs to the rejected access unit's
-/// PTS.
+/// An AU that the muxer refuses (a full buffer, a malformed NAL) is no part
+/// of the timeline: no later cut is timed by it
+/// ([`Transport::on_video_au_refused`]). A cut that was made for it stands,
+/// with its duration, and the next AU begins the new segment without another
+/// one, unless it is a reset itself or the publisher has ended a segment by
+/// itself in between. After a cut for a refused AU whose stale PTS read as a
+/// reset, a stream that goes on where it was is judged as a new timeline: a
+/// later picture reordered by more than 1 s can read as a reset.
 pub struct Segmented<P: Publisher> {
     publisher: P,
     /// PTS of the first AU pushed into the segment currently being built;
@@ -190,6 +195,9 @@ pub struct Segmented<P: Publisher> {
     /// the two; a restarted timeline begins at or before the second.
     highest_pts: Option<Pts90khz>,
     highest_before: Option<Pts90khz>,
+    /// The PTS marks as the next AU must find them if the muxer refuses the
+    /// one the hook has just seen; `None` once that AU's first bytes come.
+    before_au: Option<Marks>,
     /// The publisher's [`Publisher::segment_duration`], read once: the
     /// media-time bound a segment may reach. `None` cuts on every keyframe.
     min_segment: Option<Duration>,
@@ -209,6 +217,15 @@ pub struct Segmented<P: Publisher> {
     /// standalone adapter keeps none: they would only accumulate.
     last_error: Vec<(std::thread::ThreadId, P::Error)>,
     keep_typed_errors: bool,
+}
+
+/// A copy of the PTS marks of a [`Segmented`], under the same names.
+struct Marks {
+    segment_start_pts: Option<Pts90khz>,
+    last_video_pts: Option<Pts90khz>,
+    last_gap_ticks: i64,
+    highest_pts: Option<Pts90khz>,
+    highest_before: Option<Pts90khz>,
 }
 
 impl<P: Publisher> Segmented<P> {
@@ -231,6 +248,7 @@ impl<P: Publisher> Segmented<P> {
             last_gap_ticks: 0,
             highest_pts: None,
             highest_before: None,
+            before_au: None,
             min_segment,
             forced_cuts_seen: 0,
             tables_owed: false,
@@ -363,6 +381,17 @@ impl<P: Publisher> Segmented<P> {
 
 impl<P: Publisher + Send> Transport for Segmented<P> {
     fn send_bytes(&mut self, msg: &[u8]) -> Result<(), TransportError> {
+        if self.before_au.take().is_some() && self.min_segment.is_some() {
+            // The first bytes of a video AU, so the muxer accepted it.
+            // Keyframes drive this stream's cuts while video arrives, so a
+            // wall-clock fallback (HLS: the raw-relay cut at
+            // `segment_duration`) does not apply. Not sent at construction,
+            // so a stream without video keeps the publisher's own rule; sent
+            // even after metadata or audio bytes, so the segment they opened
+            // is cut by the shell's media-time bound instead of mid-GOP by
+            // the wall clock.
+            self.publisher.keyframe_driven();
+        }
         match self.publisher.push_muxed_ts(msg) {
             Ok(()) => {
                 count(&self.counters.bytes_pushed, msg.len() as u64);
@@ -384,16 +413,6 @@ impl<P: Publisher + Send> Transport for Segmented<P> {
     fn close(&mut self) {}
 
     fn on_video_au(&mut self, pts: Pts90khz, key_frame: bool) -> Result<bool, TransportError> {
-        if self.min_segment.is_some() {
-            // Keyframes drive this stream's cuts while video arrives, so a
-            // wall-clock fallback (HLS: the raw-relay cut at
-            // `segment_duration`) does not apply. Not sent at construction,
-            // so a stream without video keeps the publisher's own rule; sent
-            // even after metadata or audio bytes, so the segment they opened
-            // is cut by the shell's media-time bound instead of mid-GOP by
-            // the wall clock.
-            self.publisher.keyframe_driven();
-        }
         let mut cut = false;
         let mut restarted = false;
         if let (Some(last), true) = (self.last_video_pts, self.publisher_cut()) {
@@ -455,12 +474,25 @@ impl<P: Publisher + Send> Transport for Segmented<P> {
             cut = true;
             restarted = true;
         }
+        if restarted {
+            // The old timeline's marks end with the cut, also when the muxer
+            // refuses this AU: the next one, on the new timeline, would read
+            // as a second restart.
+            (self.highest_pts, self.highest_before) = (None, None);
+        }
+        // After the cut, so that a refused AU leaves the segment it closed
+        // closed: the start is then `None`.
+        self.before_au = Some(Marks {
+            segment_start_pts: self.segment_start_pts,
+            last_video_pts: self.last_video_pts,
+            last_gap_ticks: self.last_gap_ticks,
+            highest_pts: self.highest_pts,
+            highest_before: self.highest_before,
+        });
         if self.segment_start_pts.is_none() {
             self.segment_start_pts = Some(pts);
         }
-        if restarted {
-            (self.highest_pts, self.highest_before) = (Some(pts), None);
-        } else if self
+        if self
             .highest_pts
             .is_none_or(|high| media_delta(high, pts) > 0)
         {
@@ -472,6 +504,18 @@ impl<P: Publisher + Send> Transport for Segmented<P> {
         self.last_video_pts = Some(pts);
         self.forced_cuts_seen = self.publisher.forced_cuts();
         Ok(std::mem::take(&mut self.tables_owed) || cut)
+    }
+
+    /// Puts the PTS marks back. `forced_cuts_seen` stays: the publisher's own
+    /// cut has been answered, and the next AU would answer it again.
+    fn on_video_au_refused(&mut self) {
+        if let Some(before) = self.before_au.take() {
+            self.segment_start_pts = before.segment_start_pts;
+            self.last_video_pts = before.last_video_pts;
+            self.last_gap_ticks = before.last_gap_ticks;
+            self.highest_pts = before.highest_pts;
+            self.highest_before = before.highest_before;
+        }
     }
 }
 
@@ -1698,12 +1742,23 @@ mod tests {
     fn segmented_sender_matches_mux_publisher_ops() {
         use crate::mux_sender::MuxSender;
         let au = h264_au();
-        let feed = [(0i64, true), (9000, false), (270_000, true)];
+        // (PTS, key frame, accepted): the keyframe is refused once, and the
+        // cut made for it is not made again.
+        let feed = [
+            (0i64, true, true),
+            (9000, false, true),
+            (270_000, true, false),
+            (270_000, true, true),
+        ];
 
         let mp =
             MuxPublisher::with_config(OpLogPublisher { ops: vec![] }, test_muxer_config()).unwrap();
-        for (t, key) in feed {
-            mp.push_video(&au, Pts90khz::new(t), key).unwrap();
+        for (t, key, accepted) in feed {
+            if accepted {
+                mp.push_video(&au, Pts90khz::new(t), key).unwrap();
+            } else {
+                refuse(&mp, t, key);
+            }
         }
         let expected = without_closing_cut(mp.finish().unwrap().ops);
 
@@ -1712,8 +1767,14 @@ mod tests {
             test_muxer_config(),
         )
         .unwrap();
-        for (t, key) in feed {
-            sender.send_video(&au, Pts90khz::new(t), key).unwrap();
+        for (t, key, accepted) in feed {
+            let pts = Pts90khz::new(t);
+            if accepted {
+                sender.send_video(&au, pts, key).unwrap();
+            } else {
+                let refused = sender.send_video(&[0xAB; 64], pts, key).unwrap_err();
+                assert_eq!(refused.input_consumed, Some(false), "{refused:?}");
+            }
         }
         let got = sender.into_inner().into_publisher().ops;
 
@@ -2264,16 +2325,22 @@ mod tests {
     }
 
     /// A publisher that reports a bound gets a `keyframe_driven` signal before
-    /// each video AU's bytes and none at construction; one that reports no
-    /// bound gets nothing. No cut is sent for it.
+    /// each video AU's bytes, none at construction and none for an AU the
+    /// muxer refuses; one that reports no bound gets nothing. No cut is sent
+    /// for it.
     #[test]
-    fn a_bounded_publisher_is_told_of_every_video_au() {
+    fn a_bounded_publisher_is_told_of_every_accepted_video_au() {
         for bound in [TARGET, None] {
             let p = Bounded(OpLogPublisher { ops: vec![] }, bound);
             let mp = MuxPublisher::with_config(p, test_muxer_config()).unwrap();
             assert!(
                 mp.0.with_transport(|t| t.publisher.0.ops.is_empty()),
                 "nothing reaches the publisher at construction"
+            );
+            refuse(&mp, 0, true);
+            assert!(
+                mp.0.with_transport(|t| t.publisher.0.ops.is_empty()),
+                "nor does anything of a refused AU"
             );
             mp.push_video(&h264_au(), Pts90khz::new(0), true).unwrap();
             mp.push_video(&h264_au(), Pts90khz::new(3000), false)
@@ -2290,6 +2357,43 @@ mod tests {
                 None => assert!(ops.iter().all(|o| matches!(o, Op::Push(_))), "{ops:?}"),
             }
         }
+    }
+
+    /// The signal comes once for each accepted picture, right before its first
+    /// bytes and after the cut it causes; a picture's further bytes, other
+    /// units and refused pictures send none.
+    #[test]
+    fn what_the_publisher_sees_in_order() {
+        let p = Bounded(OpLogPublisher { ops: vec![] }, TARGET);
+        let mp = MuxPublisher::with_config(p, all_kinds_config()).unwrap();
+        let klv = |pts| mp.push_klv(&[0x11; 40], Pts90khz::new(pts), 0).unwrap();
+        let video = |au: &[u8], pts, key| mp.push_video(au, Pts90khz::new(pts), key).unwrap();
+        // More than two sends of 16 KiB.
+        let mut big = vec![0, 0, 0, 1, 0x65];
+        big.resize(40 * 1024, 0x55);
+
+        klv(0);
+        video(&h264_au(), 0, true);
+        video(&h264_au(), 9_000, false);
+        // Cuts, and is not told of.
+        refuse(&mp, 360_000, true);
+        klv(360_000);
+        video(&big, 360_090, false);
+        refuse(&mp, 361_000, false);
+        klv(361_000);
+        video(&h264_au(), 720_090, true);
+
+        let ops = without_closing_cut(mp.finish().unwrap().0.ops);
+        let seen: Vec<&str> = ops
+            .iter()
+            .map(|op| match op {
+                Op::Push(_) => "push",
+                Op::Cut(_) => "cut",
+                Op::KeyframeDriven => "told",
+            })
+            .collect();
+        let want = "push told push told push cut push told push push push push cut told push";
+        assert_eq!(seen.join(" "), want, "{ops:?}");
     }
 
     /// Records each cut as (media duration, marks the next segment), and says
@@ -2980,6 +3084,294 @@ mod tests {
         p.cuts.pop();
         assert_eq!(p.cuts[0], ticks(first));
         p
+    }
+
+    /// A picture the muxer refuses: it has no start code.
+    fn refuse<P: Publisher + Send>(mp: &MuxPublisher<P>, pts: i64, key_frame: bool)
+    where
+        P::Error: std::fmt::Debug,
+    {
+        let refused = mp.push_video(&[0xAB; 64], Pts90khz::new(pts), key_frame);
+        assert!(
+            matches!(refused, Err(MuxPublisherError::Mux(MuxError::InvalidNal))),
+            "{refused:?}"
+        );
+    }
+
+    /// The cuts of a feed of `(pts ticks, key_frame, accepted)` pictures, the
+    /// one of `finish` included.
+    fn cuts_with_refusals(
+        segment_duration: Option<Duration>,
+        feed: &[(i64, bool, bool)],
+    ) -> RecordingPublisher {
+        let p = RecordingPublisher {
+            cuts: vec![],
+            discontinuous: vec![],
+            segment_duration,
+        };
+        let mp = MuxPublisher::with_config(p, test_muxer_config()).unwrap();
+        for &(pts, key, accepted) in feed {
+            if accepted {
+                mp.push_video(&h264_au(), Pts90khz::new(pts), key).unwrap();
+            } else {
+                refuse(&mp, pts, key);
+            }
+        }
+        mp.finish().unwrap()
+    }
+
+    /// A refused picture 1.7 s ahead of the stream cuts nothing, and the
+    /// picture after it, which goes on where the stream was, is no restart.
+    #[test]
+    fn a_picture_the_muxer_refuses_is_no_part_of_the_timeline() {
+        let seen = cuts_with_refusals(
+            TARGET,
+            &[
+                (90_000, true, true),
+                (126_000, false, true),
+                (279_000, false, false),
+                (108_000, false, true),
+                (135_000, false, true),
+            ],
+        );
+        assert_eq!(seen.cuts, [ticks(45_000)], "the cut of finish alone");
+        assert!(seen.discontinuous.is_empty(), "{:?}", seen.discontinuous);
+    }
+
+    /// The frame interval and the highest pictures stay as they were too: a
+    /// gap behind the refused picture closes the segment one interval on, a
+    /// picture reordered behind it is no restart, and a restart is one.
+    #[test]
+    fn a_refused_picture_leaves_the_interval_and_the_highest_pictures() {
+        let long = Some(Duration::from_secs(60));
+        let gap = cuts_with_refusals(
+            TARGET,
+            &[
+                (0, true, true),
+                (3_000, false, true),
+                (200_000, false, false),
+                (900_000, false, true),
+                (909_000, false, true),
+            ],
+        );
+        assert_eq!(gap.cuts, [ticks(6_000), ticks(9_000)]);
+        assert_eq!(gap.discontinuous, [0]);
+
+        let reordered = cuts_with_refusals(
+            long,
+            &[
+                (0, true, true),
+                (200_000, false, true),
+                (600_000, false, false),
+                (100_000, false, true),
+                (203_000, false, true),
+            ],
+        );
+        assert_eq!(reordered.cuts, [ticks(203_000)], "the cut of finish alone");
+        assert!(reordered.discontinuous.is_empty());
+
+        let restarted = cuts_with_refusals(
+            long,
+            &[
+                (0, true, true),
+                (200_000, false, true),
+                (600_000, false, false),
+                (203_000, false, true),
+                (10_000, false, true),
+                (19_000, false, true),
+            ],
+        );
+        assert_eq!(restarted.cuts, [ticks(203_000), ticks(9_000)]);
+        assert_eq!(restarted.discontinuous, [0]);
+    }
+
+    /// The same through every video push of the shell, and for a picture that
+    /// the muxer's buffer cannot hold.
+    #[test]
+    fn every_video_push_forgets_a_refused_picture() {
+        use tst_core::codec::misp_time::MispTimestamp;
+        use tst_core::mpegts::mux::{MuxerProgramConfigBuilder, VideoCodec};
+        let misp = MispTimestamp::micros(0xDEAD_BEEF_0000_0001, 0x3F);
+        let mut oversized = vec![0, 0, 0, 1, 0x65];
+        oversized.resize(188 * 40, 0xAB);
+        for (path, too_large) in [
+            ("push_video", false),
+            ("push_video", true),
+            ("push_video_with_dts", false),
+            ("push_video_misp", false),
+        ] {
+            let mut program = MuxerProgramConfigBuilder::new(1, 0x1000);
+            program.add_video(0x100, VideoCodec::H264);
+            let mut config = MuxerConfig::builder();
+            config.add_program(program.build());
+            config.buffer_packets(10);
+            let p = RecordingPublisher {
+                cuts: vec![],
+                discontinuous: vec![],
+                segment_duration: TARGET,
+            };
+            let mp = MuxPublisher::with_config(p, config.build().unwrap()).unwrap();
+            let push = |nal: &[u8], pts: i64, key: bool| {
+                let pts = Pts90khz::new(pts);
+                match path {
+                    "push_video" => mp.push_video(nal, pts, key),
+                    "push_video_with_dts" => mp.push_video_with_dts(nal, pts, pts, key),
+                    _ => mp.push_video_misp(nal, pts, key, &misp),
+                }
+            };
+            push(&h264_au(), 90_000, true).unwrap();
+            push(&h264_au(), 126_000, false).unwrap();
+            if too_large {
+                let refused = push(&oversized, 279_000, false);
+                assert!(
+                    matches!(
+                        refused,
+                        Err(MuxPublisherError::Mux(MuxError::BufferFull { .. }))
+                    ),
+                    "{refused:?}"
+                );
+            } else {
+                let refused = push(&[0xAB; 64], 279_000, false);
+                assert!(
+                    matches!(refused, Err(MuxPublisherError::Mux(MuxError::InvalidNal))),
+                    "{path}: {refused:?}"
+                );
+            }
+            push(&h264_au(), 108_000, false).unwrap();
+            push(&h264_au(), 135_000, false).unwrap();
+            let seen = mp.finish().unwrap();
+            assert_eq!(seen.cuts, [ticks(45_000)], "{path}, {too_large}");
+            assert!(seen.discontinuous.is_empty(), "{path}, {too_large}");
+        }
+    }
+
+    /// The segment cut for a refused picture begins with PAT and PMT,
+    /// whichever unit comes next.
+    #[test]
+    fn the_segment_cut_for_a_refused_picture_begins_with_pat_and_pmt() {
+        for (next_is_klv, pid) in [(false, 0x100), (true, 0x101)] {
+            let mp = MuxPublisher::with_config(Clocked::default(), all_kinds_config()).unwrap();
+            mp.push_video(&h264_au(), Pts90khz::new(0), true).unwrap();
+            mp.push_video(&h264_au(), Pts90khz::new(90), false).unwrap();
+            refuse(&mp, 360_000, true);
+            assert_eq!(mp.stats().cut_calls, 1);
+            let closed = mp.0.with_transport(|t| t.publisher.segments[0].len());
+            let next = Pts90khz::new(360_090);
+            if next_is_klv {
+                mp.push_klv(&[0x11; 40], next, 0).unwrap();
+            } else {
+                mp.push_video(&h264_au(), next, false).unwrap();
+            }
+            let bytes = mp.finish().unwrap().segments.concat();
+            assert_eq!(pids(&bytes[closed..])[..3], [0, 0x1000, pid]);
+        }
+    }
+
+    #[test]
+    fn a_callers_cut_behind_a_refused_picture_ends_at_the_last_accepted_one() {
+        let p = RecordingPublisher {
+            cuts: vec![],
+            discontinuous: vec![],
+            // Keyframes alone cut, so none comes before the caller's.
+            segment_duration: None,
+        };
+        let mp = MuxPublisher::with_config(p, test_muxer_config()).unwrap();
+        mp.push_video(&h264_au(), Pts90khz::new(0), true).unwrap();
+        mp.push_video(&h264_au(), Pts90khz::new(9_000), false)
+            .unwrap();
+        refuse(&mp, 270_000, false);
+        mp.cut_segment().unwrap();
+        assert_eq!(mp.finish().unwrap().cuts, [ticks(9_000)]);
+    }
+
+    #[test]
+    fn a_refused_first_picture_does_not_start_the_segment() {
+        let seen = cuts_with_refusals(
+            TARGET,
+            &[
+                (0, true, false),
+                (270_000, true, true),
+                (279_000, false, true),
+            ],
+        );
+        assert_eq!(seen.cuts, [ticks(9_000)]);
+    }
+
+    /// A segment that was cut for a refused picture stays cut, and the next
+    /// accepted picture begins the new one without a second cut, whether it
+    /// goes on where the refused one was or where the stream was before it.
+    #[test]
+    fn the_segment_cut_for_a_refused_picture_begins_with_the_next_accepted_one() {
+        let long = Some(Duration::from_secs(60));
+        // (target, accepted pictures, the refused one, where the stream goes
+        // on, the closed segment, marked)
+        type Case = (Option<Duration>, &'static [i64], i64, i64, i64, bool);
+        let cases: [Case; 7] = [
+            // A restart, seen from the picture pushed last.
+            (long, &[0, 90_000, 180_000], 0, 3_000, 180_000, true),
+            (long, &[0, 90_000, 180_000], 0, 183_000, 180_000, true),
+            // A restart to before the segment's start.
+            (long, &[900_000, 990_000, 999_000], 0, 3_000, 99_000, true),
+            // A forward gap: the segment ends one frame interval on.
+            (TARGET, &[0, 3_000], 900_000, 903_000, 6_000, true),
+            (TARGET, &[0, 3_000], 900_000, 6_000, 6_000, true),
+            // A keyframe, tried again.
+            (TARGET, &[0, 180_000], 360_000, 360_000, 360_000, false),
+            (None, &[0, 180_000], 270_000, 270_000, 270_000, false),
+        ];
+        for (target, accepted, refused, next, closed, marked) in cases {
+            let mut feed: Vec<_> = accepted.iter().map(|&t| (t, t == 0, true)).collect();
+            feed.push((refused, true, false));
+            // Refused twice: the second one cuts nothing either.
+            feed.push((refused, true, false));
+            feed.extend([(next, true, true), (next + 9_000, false, true)]);
+            let seen = cuts_with_refusals(target, &feed);
+            let marks: &[usize] = if marked { &[0] } else { &[] };
+            assert_eq!(seen.cuts, [ticks(closed), ticks(9_000)], "{feed:?}");
+            assert_eq!(seen.discontinuous, marks, "{feed:?}");
+        }
+    }
+
+    /// The same for the segment the publisher had begun by itself: its cut is
+    /// answered once, not again for the next picture.
+    #[test]
+    fn a_refused_picture_after_a_publishers_own_cut_leaves_no_second_cut() {
+        for (refused, marked) in [(918_000, false), (1_800_000, true), (0, true)] {
+            let mp = shell_after_a_publisher_cut();
+            refuse(&mp, refused, false);
+            for pts in [refused + 9_000, refused + 18_000] {
+                mp.push_video(&h264_au(), Pts90khz::new(pts), false)
+                    .unwrap();
+            }
+            assert_eq!(
+                mp.finish().unwrap().cuts,
+                [
+                    (Duration::ZERO, marked),
+                    (Duration::from_millis(100), false)
+                ],
+                "refused at {refused}"
+            );
+        }
+    }
+
+    /// A publisher that fails to take a muxed picture's bytes does not undo
+    /// the picture: the shell keeps the bytes and sends them before the cut.
+    #[test]
+    fn an_accepted_picture_whose_bytes_the_publisher_refused_is_part_of_the_timeline() {
+        let p = FailAt {
+            ops: vec![],
+            fail: vec![1],
+        };
+        let mp = MuxPublisher::with_config(p, test_muxer_config()).unwrap();
+        mp.push_video(&h264_au(), Pts90khz::new(0), true).unwrap();
+        let failed = mp.push_video(&h264_au(), Pts90khz::new(9_000), false);
+        assert!(
+            matches!(failed, Err(MuxPublisherError::Publisher(MemErr))),
+            "{failed:?}"
+        );
+        mp.cut_segment().unwrap();
+        let ops = mp.finish().unwrap().ops;
+        assert_eq!(ops.last(), Some(&Op::Cut(ticks(9_000))), "{ops:?}");
     }
 
     #[test]

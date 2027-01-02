@@ -150,3 +150,28 @@ fn a_control_in_the_path_that_was_not_announced_is_refused_whatever_the_query_ho
         assert_eq!(single_media_setup(uri), 404, "SETUP {uri}");
     }
 }
+
+/// A publisher with one media whose SETUP path ends in the control and a
+/// `/`: what the query holds decides nothing.
+#[test]
+fn a_control_and_a_slash_in_the_path_are_taken_when_the_query_holds_no_control() {
+    for uri in ["/pub/streamid=0/", "/pub/streamid=0/?next=/x/y"] {
+        assert_eq!(single_media_setup(uri), 200, "SETUP {uri}");
+    }
+}
+
+#[test]
+fn a_control_and_a_slash_in_the_path_are_taken_when_the_query_ends_in_the_control() {
+    let uri = "/pub/streamid=0/?next=/x/streamid=0";
+    assert_eq!(single_media_setup(uri), 200, "SETUP {uri}");
+}
+
+/// The control behind the query of a URI without a path, on the mount `/`.
+#[test]
+fn a_control_behind_the_query_of_a_uri_without_a_path_is_found() {
+    let (server, mut p) = announced_on("/", SDP_MP2T);
+    let (status, _) = p.setup_interleaved("?token=abc", "streamid=0");
+    assert_eq!(status, 200, "SETUP rtsp://host?token=abc/streamid=0");
+    assert_eq!(p.record("/"), 200);
+    server.stop().ok();
+}

@@ -57,9 +57,9 @@ impl HlsPublisherBuilder {
     }
 
     /// Filesystem directory for `.ts` segments + `playlist.m3u8`. Give each
-    /// publisher its own: [`build`](Self::build) first deletes every
-    /// `segment_*.ts` and the `playlist.m3u8` already in it, also when it
-    /// then fails to bind.
+    /// publisher its own: a [`build`](Self::build) that succeeds deletes
+    /// every `segment_*.ts` and the `playlist.m3u8` already in it; one that
+    /// fails deletes nothing.
     pub fn output_dir<P: AsRef<Path>>(&mut self, dir: P) -> &mut Self {
         self.config.output_dir = dir.as_ref().to_path_buf();
         self

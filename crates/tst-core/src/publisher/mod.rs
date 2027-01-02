@@ -123,8 +123,9 @@ pub trait Publisher {
     /// The shell tells the publisher that keyframes, not the wall clock,
     /// will drive its cuts.
     ///
-    /// The `MuxPublisher` pipeline shell calls this on every video access
-    /// unit, when [`segment_duration`] is `Some`. It closes nothing: a
+    /// The `MuxPublisher` pipeline shell calls this before the first bytes
+    /// of every video access unit, when [`segment_duration`] is `Some`; a
+    /// unit the muxer refuses has no bytes and no call. It closes nothing: a
     /// publisher with a wall-clock fallback (HLS) does not cut on the wall
     /// clock while these calls keep coming, so the segment already open,
     /// even one that metadata or audio opened before the first video access

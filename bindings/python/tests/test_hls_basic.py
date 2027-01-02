@@ -312,6 +312,36 @@ def test_a_builder_builds_a_second_publisher_with_the_same_settings(tmp_path: ob
         assert "#EXT-X-ENDLIST" in f.read(), "the output directory and the mode were kept"
 
 
+def test_a_second_build_whose_bind_is_refused_deletes_nothing(tmp_path: object) -> None:
+    """The first publisher holds the address: the second build raises, and
+    the files of the first are as they were."""
+    out = str(tmp_path)
+    builder = HlsPublisher.builder().bind("127.0.0.1:0").output_dir(out).mode(HlsMode.EVENT)
+    first = builder.build()
+    try:
+        first.push_ts(TS_TWO_PACKETS)
+        first.cut_segment()
+        addr = first.local_addr()
+        assert addr is not None
+        builder.bind(f"{addr[0]}:{addr[1]}")
+
+        def files() -> dict[str, bytes]:
+            found = {}
+            for name in os.listdir(out):
+                with open(os.path.join(out, name), "rb") as f:
+                    found[name] = f.read()
+            return found
+
+        before = files()
+        assert sorted(before) == ["playlist.m3u8", "segment_00000.ts"]
+        with pytest.raises(HlsError) as ei:
+            builder.build()
+        assert ei.value.kind == HlsErrorKind.BIND_FAILED
+        assert files() == before
+    finally:
+        first.close()
+
+
 @pytest.mark.parametrize("new_builder", [HlsPublisher.builder, HlsPublisherBuilder])
 def test_a_new_builder_takes_nothing_from_a_builder_that_built(
     tmp_path: object, new_builder: Callable[[], HlsPublisherBuilder]
