@@ -340,6 +340,43 @@ fn leave_on_the_stack(byte: u8) {
     std::hint::black_box([byte; 16384]);
 }
 
+#[inline(never)]
+fn leave_deep<const N: usize>(byte: u8) {
+    std::hint::black_box([byte; N]);
+}
+
+/// How much of the stack has to be filled for the listener's own call to
+/// find it.
+fn deep_rows() {
+    let fills: [(&str, fn(u8)); 5] = [
+        ("4 KiB", leave_deep::<4096>),
+        ("16 KiB", leave_deep::<16384>),
+        ("64 KiB", leave_deep::<65536>),
+        ("256 KiB", leave_deep::<262144>),
+        ("1 MiB", leave_deep::<1048576>),
+    ];
+    for (size, fill) in fills {
+        for byte in [30, 2] {
+            let l = TcpListener::bind("[::1]:0".parse().unwrap()).expect("bind");
+            let to = l.local_addr().unwrap();
+            let mut seen = Tally::default();
+            for _ in 0..ROUNDS {
+                reset(connect(to).expect("connects"));
+                std::thread::sleep(SETTLE);
+                let answer = catch_unwind(AssertUnwindSafe(|| {
+                    fill(byte);
+                    l.accept_blocking().map(drop)
+                }));
+                seen.add(match answer {
+                    Ok(r) => format!("{r:?}"),
+                    Err(_) => format!("PANIC {}", panics().join(" | ")),
+                });
+            }
+            seen.print(&format!("tcp listener, [::1], one reset connection, {size} of {byte}"));
+        }
+    }
+}
+
 /// An ordinary connection and a reset one both wait before the first call;
 /// the calls then follow each other with nothing, or with `byte` left on the
 /// stack, between them. A third, ordinary connection is asked for last.
@@ -419,11 +456,13 @@ fn main() {
             .payload_as_str()
             .unwrap_or("a payload that is no text");
         let line = format!("[{thread}] {what} at {}", at.unwrap_or_default());
-        if thread == "main" {
-            println!("THE PROGRAM FAILED: {line}");
-        }
         PANICS.lock().unwrap().push(line);
     }));
+    if std::env::args().any(|a| a == "deep") {
+        deep_rows();
+        println!("END OF MEASUREMENT");
+        return;
+    }
     two_queued_rows();
     if std::env::args().any(|a| a == "all") {
         tcp_rows();
