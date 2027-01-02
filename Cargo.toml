@@ -47,7 +47,8 @@ cmake         = "0.1"
 pkg-config    = "0.3.34"
 thiserror     = { version = "2", default-features = false }
 secrecy       = "0.10"
-socket2       = "0.6"
+# Before 0.6.2 `accept` set a socket option on the accepted socket, which macOS refuses on a connection that was reset
+socket2       = "0.6.2"
 tracing       = { version = "0.1", default-features = false }
 rustls        = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 proptest      = "1"
