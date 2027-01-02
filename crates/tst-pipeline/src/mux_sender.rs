@@ -360,7 +360,9 @@ impl<T: Transport> MuxSender<T> {
     }
 
     /// [`Self::push`] for a video access unit: the transport's
-    /// [`Transport::on_video_au`] hook runs once, before the push.
+    /// [`Transport::on_video_au`] hook runs once, before the push, and
+    /// [`Transport::on_video_au_refused`] after it when the muxer refused the
+    /// unit.
     fn push_video_au(
         &self,
         site: &'static str,
@@ -369,7 +371,15 @@ impl<T: Transport> MuxSender<T> {
         push: impl FnOnce(&mut Muxer) -> Result<(), MuxError>,
     ) -> Result<(), MuxSenderError> {
         let mut inner = self.inner.lock().map_err(|_| lock_poisoned(site))?;
-        inner.push_then_drain(|t| t.on_video_au(pts, key_frame), push)
+        let sent = inner.push_then_drain(|t| t.on_video_au(pts, key_frame), push);
+        // Any other error leaves the unit muxed and retained, or came before
+        // the hook moved anything.
+        if let Err(e) = &sent
+            && matches!(e.source, MuxSenderErrorSource::Mux(_))
+        {
+            inner.transport.on_video_au_refused();
+        }
+        sent
     }
 
     /// Run `f` over the muxer and the transport under the inner lock, for a

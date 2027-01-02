@@ -7726,6 +7726,7 @@ pub fn tst_core::transport::Transport::finish(&mut self) -> core::result::Result
 pub fn tst_core::transport::Transport::is_alive(&self) -> bool
 pub fn tst_core::transport::Transport::max_payload(&self) -> usize
 pub fn tst_core::transport::Transport::on_video_au(&mut self, tst_core::mpegts::common::Pts90khz, bool) -> core::result::Result<bool, tst_core::transport::TransportError>
+pub fn tst_core::transport::Transport::on_video_au_refused(&mut self)
 pub fn tst_core::transport::Transport::peer_activity(&self) -> core::option::Option<u64>
 pub fn tst_core::transport::Transport::send_bytes(&mut self, &[u8]) -> core::result::Result<(), tst_core::transport::TransportError>
 pub fn tst_core::transport::Transport::socket_stats(&self) -> core::option::Option<tst_core::transport::SocketStats>
@@ -7739,6 +7740,7 @@ pub fn alloc::boxed::Box<T>::finish(&mut self) -> core::result::Result<(), tst_c
 pub fn alloc::boxed::Box<T>::is_alive(&self) -> bool
 pub fn alloc::boxed::Box<T>::max_payload(&self) -> usize
 pub fn alloc::boxed::Box<T>::on_video_au(&mut self, tst_core::mpegts::common::Pts90khz, bool) -> core::result::Result<bool, tst_core::transport::TransportError>
+pub fn alloc::boxed::Box<T>::on_video_au_refused(&mut self)
 pub fn alloc::boxed::Box<T>::peer_activity(&self) -> core::option::Option<u64>
 pub fn alloc::boxed::Box<T>::send_bytes(&mut self, &[u8]) -> core::result::Result<(), tst_core::transport::TransportError>
 pub fn alloc::boxed::Box<T>::socket_stats(&self) -> core::option::Option<tst_core::transport::SocketStats>
@@ -8700,6 +8702,7 @@ pub fn tst_core::Transport::finish(&mut self) -> core::result::Result<(), tst_co
 pub fn tst_core::Transport::is_alive(&self) -> bool
 pub fn tst_core::Transport::max_payload(&self) -> usize
 pub fn tst_core::Transport::on_video_au(&mut self, tst_core::mpegts::common::Pts90khz, bool) -> core::result::Result<bool, tst_core::transport::TransportError>
+pub fn tst_core::Transport::on_video_au_refused(&mut self)
 pub fn tst_core::Transport::peer_activity(&self) -> core::option::Option<u64>
 pub fn tst_core::Transport::send_bytes(&mut self, &[u8]) -> core::result::Result<(), tst_core::transport::TransportError>
 pub fn tst_core::Transport::socket_stats(&self) -> core::option::Option<tst_core::transport::SocketStats>
@@ -8713,6 +8716,7 @@ pub fn alloc::boxed::Box<T>::finish(&mut self) -> core::result::Result<(), tst_c
 pub fn alloc::boxed::Box<T>::is_alive(&self) -> bool
 pub fn alloc::boxed::Box<T>::max_payload(&self) -> usize
 pub fn alloc::boxed::Box<T>::on_video_au(&mut self, tst_core::mpegts::common::Pts90khz, bool) -> core::result::Result<bool, tst_core::transport::TransportError>
+pub fn alloc::boxed::Box<T>::on_video_au_refused(&mut self)
 pub fn alloc::boxed::Box<T>::peer_activity(&self) -> core::option::Option<u64>
 pub fn alloc::boxed::Box<T>::send_bytes(&mut self, &[u8]) -> core::result::Result<(), tst_core::transport::TransportError>
 pub fn alloc::boxed::Box<T>::socket_stats(&self) -> core::option::Option<tst_core::transport::SocketStats>

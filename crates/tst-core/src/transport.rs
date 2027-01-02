@@ -622,6 +622,21 @@ pub trait Transport: Send {
         let _ = (pts, key_frame);
         Ok(false)
     }
+
+    /// Called by `MuxSender` when the muxer refused the video access unit
+    /// that [`Self::on_video_au`] has just announced: none of its bytes will
+    /// follow.
+    ///
+    /// **Stability: Provisional** — see the
+    /// [API stability reference](https://github.com/aklofas/ts-transformer/blob/main/docs/reference/api-stability.md).
+    ///
+    /// A segmenting transport forgets the access unit's PTS here, so that no
+    /// later cut is timed by it; a segment it cut for the unit stays cut.
+    /// Every other transport keeps the default, which does nothing. It is not
+    /// called for a unit that was muxed and whose bytes the transport failed
+    /// to take: the shell keeps those and offers them again. A wrapper that
+    /// forwards `on_video_au` must forward this too (the `Box<T>` impl does).
+    fn on_video_au_refused(&mut self) {}
 }
 
 /// Type-erased cancel-handle accessor returned by
@@ -1025,6 +1040,9 @@ impl<T: Transport + ?Sized> Transport for Box<T> {
     ) -> Result<bool, TransportError> {
         (**self).on_video_au(pts, key_frame)
     }
+    fn on_video_au_refused(&mut self) {
+        (**self).on_video_au_refused()
+    }
 }
 
 impl<T: RecvTransport + ?Sized> RecvTransport for Box<T> {
@@ -1290,6 +1308,32 @@ mod blanket_impl_tests {
             );
             assert_eq!(t.0, Some(left));
         }
+    }
+
+    /// A transport that counts the access units it was told are refused.
+    #[derive(Default)]
+    struct Segmenting(u32);
+    impl Transport for Segmenting {
+        fn send_bytes(&mut self, _: &[u8]) -> Result<(), TransportError> {
+            Ok(())
+        }
+        fn max_payload(&self) -> usize {
+            1316
+        }
+        fn is_alive(&self) -> bool {
+            true
+        }
+        fn close(&mut self) {}
+        fn on_video_au_refused(&mut self) {
+            self.0 += 1;
+        }
+    }
+
+    #[test]
+    fn a_boxed_transport_forwards_on_video_au_refused() {
+        let mut t = Box::new(Segmenting::default());
+        Transport::on_video_au_refused(&mut t);
+        assert_eq!(t.0, 1, "the box kept the default");
     }
 
     #[test]
