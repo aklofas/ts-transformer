@@ -36,6 +36,9 @@ tracing = { workspace = true, features = ["std"] }
 # AWS_LC_SYS_PREBUILT_NASM=1 in the CI environment is the fallback.
 str0m = { version = "0.24", default-features = false, features = ["rust-crypto"] }
 getrandom = "0.4"
+# An accept that reports a connection without an address, where std's can
+# panic (src/server/accept.rs).
+socket2 = { workspace = true }
 # Constant-time comparison of the bearer token.
 subtle = "2"
 

@@ -3,6 +3,8 @@
 
 #[path = "fixtures/mod.rs"]
 mod fixtures;
+#[path = "net_whep/accept.rs"]
+mod accept;
 #[path = "net_whep/audio.rs"]
 mod audio;
 #[path = "net_whep/loopback.rs"]

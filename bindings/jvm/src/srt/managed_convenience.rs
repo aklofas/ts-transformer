@@ -838,7 +838,7 @@ jni_native! {
     /// A zero / already-closed handle is quiet — the same answer a second
     /// `finish()` gets from the shell itself.
     fn Java_org_tstrans_srt_ManagedMuxSender_nFinish(env, _class, handle: jlong) = () => {
-        // lossless shutdown: drains the muxer through the transport, documented to wait behind a send in flight
+        // finish() drains the muxer through the transport, documented to wait behind a send in flight
         match REGISTRY_MUX.with_ref_blocking_unless_cancelled(
             handle as u64,
             BlockingReason::IsItselfBlocking,

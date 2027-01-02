@@ -143,6 +143,10 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_bind(
 
 /// Set the filesystem directory for `.ts` segments + `playlist.m3u8`.
 ///
+/// Give each publisher its own: building one first deletes every
+/// `segment_*.ts` and the `playlist.m3u8` already in the directory, also
+/// when the build then fails to bind.
+///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null, or
 /// `TST_E_HLS_CONFIG` if `path` is null / not valid UTF-8.
 ///
@@ -353,7 +357,8 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_basic_auth(
 /// carry none), and a browser's preflight is answered before
 /// authentication; every other request still needs the credentials of
 /// `tst_hls_publisher_builder_basic_auth`. Text that is no origin makes
-/// `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`.
+/// `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`, unless the
+/// built-in server is switched off: it is ignored then.
 ///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null, or
 /// `TST_E_HLS_CONFIG` if `origin` is null / not valid UTF-8.
@@ -531,9 +536,9 @@ pub unsafe extern "C" fn tst_hls_publisher_builder_write_timeout_ms(
 
 /// Set the slowest a client may take a response, in bytes a second
 /// (default 32 768); `0` turns the rule off. A client that takes less over
-/// a write timeout is reset, while a response is sent (at the defaults one
-/// of less than about 0.9 MB is not judged then) and, where the server can
-/// count what the kernel holds, after the server has ended the connection.
+/// a write timeout is reset, while a response is sent (at the defaults on
+/// Linux one of less than about 0.9 MB is not judged then) and, where the
+/// server can count what the kernel holds, after the server has ended the connection.
 /// The other limits keep their values.
 ///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null.

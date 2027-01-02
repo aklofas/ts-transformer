@@ -336,11 +336,16 @@ async fn accept(
 /// Whether a failed accept took its connection with it: the peer gave it up
 /// while it waited to be accepted.
 fn lost_its_connection(e: &std::io::Error) -> bool {
-    use std::io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset};
-    matches!(
-        e.kind(),
-        ConnectionAborted | ConnectionRefused | ConnectionReset
-    )
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset, InvalidInput};
+    match e.kind() {
+        ConnectionAborted | ConnectionRefused | ConnectionReset => true,
+        // The connection came out of the queue without an address, as
+        // macOS hands out one reset in an IPv6 listener's queue. That error
+        // is made above the system and has no code of its own; a listening
+        // socket's lasting `EINVAL` has one.
+        InvalidInput => e.raw_os_error().is_none(),
+        _ => false,
+    }
 }
 
 /// Flips the shared "sessions ended" flag when the listener task is done,
@@ -558,6 +563,9 @@ mod tests {
                 Err(std::io::ErrorKind::ConnectionAborted.into()),
                 Err(std::io::ErrorKind::ConnectionReset.into()),
                 Err(std::io::ErrorKind::ConnectionRefused.into()),
+                // As accept answers on macOS for a connection reset in an
+                // IPv6 listener's queue: no system code.
+                Err(std::io::ErrorKind::InvalidInput.into()),
                 Ok(accepted),
             ]);
         });
@@ -570,10 +578,52 @@ mod tests {
         })
         .await;
         let at = ANSWERED.with_borrow(|at| at.clone());
-        assert_eq!(at[3] - at[0], Duration::ZERO);
+        let waits: Vec<_> = at.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(
+            waits,
+            [Duration::ZERO; 4],
+            "the wait before the accept after each of the four failures"
+        );
 
         state.cancel_token.cancel();
         listener.await.unwrap().unwrap();
+    }
+
+    /// `EINVAL` from the listening socket itself has the same kind as the
+    /// error of a connection accepted without an address, and lasts: it is
+    /// told apart by its system code.
+    #[test]
+    fn an_invalid_input_with_a_system_code_is_no_lost_connection() {
+        #[cfg(unix)]
+        let einval = libc::EINVAL;
+        // WSAEINVAL
+        #[cfg(windows)]
+        let einval = 10022;
+        let lasting = std::io::Error::from_raw_os_error(einval);
+        assert_eq!(
+            lasting.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "the row's precondition is not met: the system's code {einval} reads {lasting}"
+        );
+        assert!(!lost_its_connection(&lasting), "{lasting}");
+        let no_address: std::io::Error = std::io::ErrorKind::InvalidInput.into();
+        assert!(lost_its_connection(&no_address), "{no_address}");
+    }
+
+    /// A system out of descriptors or memory fails every accept until
+    /// something is freed: its codes are no lost connection, and the loop
+    /// pauses before it asks again.
+    #[test]
+    fn an_accept_out_of_resources_is_no_lost_connection() {
+        #[cfg(unix)]
+        let out_of_resources = [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM];
+        // WSAEMFILE, WSAENOBUFS
+        #[cfg(windows)]
+        let out_of_resources = [10024, 10055];
+        for code in out_of_resources {
+            let e = std::io::Error::from_raw_os_error(code);
+            assert!(!lost_its_connection(&e), "{e}");
+        }
     }
 
     /// The token alone ends the listener on a hard cancel or Drop: the

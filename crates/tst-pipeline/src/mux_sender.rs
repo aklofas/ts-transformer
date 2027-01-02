@@ -1129,7 +1129,8 @@ impl<T: Transport> MuxSender<T> {
     ///
     /// The end runs under the sender's lock, as in `finish`
     /// and the drop: the wait for room, and a `tcp://` / `tcps://` close that
-    /// waits for its peer (up to twice the round trip, 250 ms to 5 s,
+    /// waits for its peer (up to twice the round trip, 250 ms to 5 s, and
+    /// 250 ms on Android,
     /// counted over `tcps://` from the last bytes the kernel took, and 5 s
     /// at most in all), hold every other call
     /// on this sender from another thread, a getter or a send, until it
@@ -2206,7 +2207,7 @@ mod multi_stream_tests {
 
     #[test]
     fn finish_drains_pending_bytes() {
-        // The lossless explicit-shutdown path: finish() must drain pending_bytes
+        // The draining shutdown path: finish() must drain pending_bytes
         // before marking closed — close() is the prompt/lossy primitive
         // and deliberately does not make this guarantee.
         let cfg = {
@@ -2915,7 +2916,7 @@ mod cancel_tests {
 
     #[test]
     fn explicit_finish_drains_pending_without_cancel() {
-        // The lossless explicit shutdown is finish(), which drains WITHOUT
+        // The draining shutdown is finish(), which drains WITHOUT
         // cancelling (a cancel forfeits the tail); close() is the prompt/lossy
         // primitive and cancels first by contract.
         let state = Arc::new(std::sync::Mutex::new(TailLossState {

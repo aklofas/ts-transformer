@@ -16,6 +16,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use socket2::SockRef;
 use str0m::change::SdpOffer;
 use subtle::ConstantTimeEq;
 use tracing::debug;
@@ -225,24 +226,41 @@ fn next_backoff(previous: Option<Duration>) -> Duration {
     })
 }
 
+/// Takes the next connection from the queue. `None`: it came without an
+/// address, as macOS hands out one that was reset in an IPv6 listener's
+/// queue, and is closed.
+///
+/// Through `socket2`, which zeroes the address before the call: std's
+/// `accept` reads what nobody wrote there, and answers an error or panics by
+/// what it finds.
+fn accept(listener: &TcpListener) -> io::Result<Option<(TcpStream, SocketAddr)>> {
+    let (socket, peer) = SockRef::from(listener).accept()?;
+    Ok(peer.as_socket().map(|peer| (socket.into(), peer)))
+}
+
 /// Accepts connections until the shutdown flag is set.
 ///
 /// A failed `accept()` (out of descriptors, an aborted connection) never
 /// stops the server, and never makes the loop spin: each failure waits
 /// [`next_backoff`] before the next attempt, checking the shutdown flag
-/// every 50 ms, and a successful accept resets the wait.
+/// every 50 ms, and a successful accept resets the wait. A connection
+/// without an address left the queue, and an interrupted call failed for no
+/// lasting cause: the next attempt follows at once.
 fn run(listener: &TcpListener, shared: &Arc<Shared>) {
     let mut backoff = None;
     loop {
-        let accepted = listener.accept();
+        let accepted = accept(listener);
         if shared.shutdown.load(Ordering::Acquire) {
             return;
         }
         match accepted {
-            Ok((stream, peer)) => {
+            Ok(Some((stream, peer))) => {
                 backoff = None;
                 serve(stream, peer, shared);
             }
+            Ok(None) => debug!("WHEP accept: the connection was already gone"),
+            // std's accept retries this itself, socket2's does not.
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => {
                 let wait = next_backoff(backoff);
                 backoff = Some(wait);
@@ -516,5 +534,51 @@ mod tests {
         assert_eq!(waits, [50, 100, 200, 400, 800, 1000, 1000, 1000]);
         // Every failure waits at least the minimum, so the loop never spins.
         assert!(waits.iter().all(|&w| w >= 50));
+    }
+
+    /// Connections without an address are closed and passed over without a
+    /// wait between them. A Unix-domain listener behind the TCP type stands
+    /// in for macOS, which hands out such a connection when it was reset in
+    /// an IPv6 listener's queue: its connections have no IP address either.
+    #[cfg(unix)]
+    #[test]
+    fn connections_without_an_address_are_passed_over_without_a_wait() {
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        // With a wait after each, the last would be closed after 3.55 s.
+        const QUEUED: usize = 8;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s");
+        let listener = UnixListener::bind(&path).unwrap();
+        let clients: Vec<_> = (0..QUEUED)
+            .map(|_| UnixStream::connect(&path).unwrap())
+            .collect();
+
+        let srv = crate::WhepServer::bind("whep://127.0.0.1:0").unwrap();
+        let begun = Instant::now();
+        let bound = tst_test_helpers::timing::scaled(Duration::from_millis(1500));
+        let thread = AcceptThread::spawn(
+            TcpListener::from(OwnedFd::from(listener)),
+            Arc::clone(&srv.shared),
+        )
+        .unwrap();
+        for (i, mut client) in clients.into_iter().enumerate() {
+            let left = bound.saturating_sub(begun.elapsed());
+            client
+                .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+                .unwrap();
+            let end = client.read(&mut [0u8; 1]);
+            assert!(
+                matches!(end, Ok(0)),
+                "connection {i} is not closed after {:?}: {end:?}",
+                begun.elapsed()
+            );
+        }
+
+        // Sets the flag both accept threads read, and wakes its own.
+        srv.stop();
+        let _wake = UnixStream::connect(&path).unwrap();
+        assert!(thread.join(Duration::from_secs(5)), "the thread still runs");
     }
 }

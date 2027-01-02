@@ -264,7 +264,8 @@ class Sender:
         the transport in order, sending nothing still buffered. Over
         ``tcp://`` and ``tcps://`` the close waits, with the GIL released,
         for the receiver to take what was sent: up to twice the round trip
-        (250 ms to 5 s), counted over ``tcps://`` from the last bytes the
+        (250 ms to 5 s; 250 ms on Android), counted over ``tcps://`` from the
+        last bytes the
         kernel took, and 5 s at most in all; your own cancel ends that wait
         within about 100 ms.
         After your own ``cancel_handle().cancel()`` a
@@ -273,8 +274,10 @@ class Sender:
     def finish(self) -> None:
         """Flush the partial and retained bundles, close the transport
         without cancelling first, and raise the flush's error (the
-        transport's error class): the lossless end, also over a transport
-        that queues (an RTSP push writes its queue, then TEARDOWN). The
+        transport's error class): it sends what is still buffered and
+        reports the loss it can see. Over an RTSP push it also writes the
+        push's queue, then TEARDOWN, and does not report queued media that
+        was lost: read the push session's ``close_outcome()``. The
         sender is closed either way, so call it once: after a `finish()` that
         raised every later one raises ``CLOSED``. After one that succeeded a
         later `finish()` does nothing; a later `close()` never does, and a
@@ -301,13 +304,17 @@ class Sender:
         deliver what the sends accepted: TLS records the receiver had not
         taken when the close gave up (it took none for that bound, or 5 s
         had passed), or what the kernel still held when the
-        receiver reset the connection during the close. On Linux and
-        Android the message counts the bytes the sender's kernel had not yet
+        receiver reset the connection during the close or kept sending past
+        the close's limit (16 MiB, where a read counts as at least 1 KiB).
+        For TLS records the message counts the bytes of those records; for
+        the rest, on Linux and Android, the bytes the sender's kernel had not yet
         sent; bytes the receiver had acknowledged but not read are not
         counted, and a reset that loses only those raises nothing. macOS and
-        Windows give no count: there a reset during the close raises
-        ``BROKEN`` whenever the last send met a full send buffer, also when
-        the receiver had read everything."""
+        Windows give no count: there a reset during the close, or a
+        receiver that kept sending past that limit, raises ``BROKEN``
+        whenever the last send met a full send buffer or, over ``tcps://``,
+        the close began with TLS records still to write, also when the
+        receiver had read everything."""
     def is_alive(self) -> bool: ...
     def __enter__(self) -> Sender: ...
     def __exit__(
@@ -516,7 +523,8 @@ class MuxSender:
         """Cancel a send parked on another thread, then close the transport
         in order, discarding pending bytes. Over ``tcp://`` and ``tcps://``
         the close waits, with the GIL released, for the receiver to take
-        what was sent: up to twice the round trip (250 ms to 5 s), counted
+        what was sent: up to twice the round trip (250 ms to 5 s; 250 ms on
+        Android), counted
         over ``tcps://`` from the last bytes the kernel took, and 5 s at
         most in all. After
         your own ``cancel_handle().cancel()`` a ``tcp://`` or ``tcps://``

@@ -9,7 +9,8 @@
  * changes everything about how the producer experiences an outage:
  *
  *   BLOCKING (default): a send that hits a broken link blocks the caller
- *     until reconnect succeeds or max_attempts runs out. Simple, lossless,
+ *     until reconnect succeeds or max_attempts runs out. Simple, drops no
+ *     message it still holds (what the broken link had taken can be lost),
  *     and exactly wrong for a thread that is also draining a live encoder.
  *   BACKGROUND: a dedicated per-outage worker thread owns the reconnect
  *     loop (backoff, re-dial, drain). Sends never wait for the link to

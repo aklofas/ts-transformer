@@ -772,7 +772,9 @@ class RtspPushSession:
         returns at once. It first sends the media still queued, so to a
         server that has stopped reading it ends at the client's 5 s write
         stall, which resets the connection. After a cancel fired through a
-        `cancel_handle()` it does not wait, and on Linux and Android it
+        `cancel_handle()` it waits neither for the queued media nor for the
+        TEARDOWN's reply, only up to 500 ms for the TEARDOWN to be written and
+        up to 2 s for the client's thread, and on Linux and Android it
         resets the connection when the kernel still holds bytes of it that it
         has not sent: the server reads what had reached it, then the reset.
         What the kernel had not sent is lost, the TEARDOWN with it when it was
@@ -845,8 +847,8 @@ class RtspPushSession:
         while a send, `pause()` or `resume()` on another thread holds the
         session, each leaving the session as it was; an
         `is_session_alive()` peeking at it is waited for. The sender's
-        `close()` cancels first; `finish()` cancels nothing and ends without
-        loss. A `cancel_handle()` taken from this session before the
+        `close()` cancels first; `finish()` cancels nothing and writes what is
+        queued before the TEARDOWN. A `cancel_handle()` taken from this session before the
         conversion stays the caller's: fired before the sender's `close()`,
         its `with` exit or its collection, that end resets as after the
         sender's own `cancel_handle()` (on Linux and Android, while the
@@ -862,8 +864,7 @@ class RtspPushSession:
         thread holds the session, both leaving the session as it was; an
         `is_session_alive()` peeking at it is waited for. The sender's
         `close()` cancels first; its `finish()` cancels nothing, writes what
-        the sender and the push hold, then sends TEARDOWN: the end without
-        loss. A `cancel_handle()` taken from this session before the
+        the sender and the push hold, then sends TEARDOWN. A `cancel_handle()` taken from this session before the
         conversion stays the caller's: fired before the sender's `close()`,
         its `with` exit or its collection, that end resets as after the
         sender's own `cancel_handle()` (on Linux and Android, while the
@@ -1354,7 +1355,8 @@ class RtspServer:
     deployed servers, in no RFC) to each active session before closing.
 
     A server collected without `stop()` is stopped with the GIL released
-    (the collecting thread waits the drain window).
+    (the collecting thread waits as long as ``stop()`` does, and up to 5 s
+    more for the runtime to shut down).
     """
 
     @staticmethod
@@ -1391,8 +1393,11 @@ class RtspServer:
         """``(host, port)`` the listener bound, populated after ``start()``."""
         ...
     def stop(self, *, drain_ms: Optional[int] = ...) -> None:
-        """Graceful stop (Notice 5402 to each session, then the drain the
-        config sets). ``drain_ms`` is deprecated and ignored: passing it
+        """Graceful stop (up to 500 ms for the listening socket to close,
+        Notice 5402 to each session, then the drain the config sets plus up
+        to 500 ms; each session's Notice (1 s) and closing shutdown (500 ms)
+        have bounds of their own).
+        ``drain_ms`` is deprecated and ignored: passing it
         warns ``DeprecationWarning``; removed in 0.12.0."""
         ...
     def cancel_handle(self) -> RtspServerCancelHandle: ...

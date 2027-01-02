@@ -264,7 +264,8 @@ the stream. `finish()` never resets, and neither does an end after it. A
 `TcpTransport` or `ManagedTransport` used without a shell is not reset by
 its `close()`: call `abandon()` for that. Without your cancel, the
 ordinary close of a `tcp://` or `tcps://` sender waits for the receiver to
-take what it holds: up to twice the round trip (250 ms to 5 s), counted over
+take what it holds: up to twice the round trip (250 ms to 5 s; 250 ms on
+Android), counted over
 `tcps://` from the last bytes the kernel took, and 5 s at most in all; your
 cancel, fired before the end or during it, ends that wait within about one
 tick
@@ -322,7 +323,7 @@ configurable window, drop policy, and event-order preservation. See the
 
 **An HLS `cors_origin` is written exactly as a browser serializes it.**
 `HlsPublisherBuilder::build` refuses any other text with
-`HlsError::InvalidConfig`; the URL key fails with `UrlError::BadQueryValue`.
+`HlsError::InvalidConfig` (ignored with `no_server()`); the URL key fails with `UrlError::BadQueryValue`.
 The [HLS guide](/docs/guides/hls.md#pages-on-another-origin-cors) has the rule.
 
 ## Where this binding differs from the Rust core
@@ -445,7 +446,7 @@ TEARDOWN with it when it was among that, and a server can also read the
 TEARDOWN and then meet the reset (a server that reads normally sees the same
 when the cancel comes right after a burst of media). A drop,
 after a cancel too, `Transport::close`, and a cancel followed by a
-`close()` on macOS and Windows end the connection at once and in order;
+`close()` on macOS and Windows end the connection in order;
 `sndbuf` bounds what the kernel still holds then for a server that has
 stopped reading. A push's `close()` without a cancel first sends its queued media, so
 to a server that has stopped reading the write stall ends it, with a reset.
@@ -557,7 +558,7 @@ the cookbook recipe is
 | `RtspServerBuilder::end_publish_mount_on_publisher_exit(bool)` | Off by default. On: a mount closes when a publisher that reached RECORD leaves; on-demand mounts inherit it. |
 | `RtspServerBuilder::publish_idle_timeout(Duration)` | Off by default; zero leaves it unset. Ends a recording publisher's session after this long without a valid RTP packet of an announced payload type. |
 | `RtspServer::next_publisher(timeout)` | Takes the next on-demand mount; `Ok(None)` when the timeout passes; `Err(Shutdown)` after `stop()` or the hard cancel (a parked call returns it within 100 ms of the cancel). |
-| `RtspServer::remove_mount(path)` | Removes a mount of any kind and frees the path. Every session still set up on it when its turn comes is sent the server-initiated TEARDOWN notice, with up to 1 s for the write, and is then ended, whether the notice went out or not. A connection that has meanwhile set up another mount is left alone. A kept `MountHandle` of a removed local mount is closed: its pushes and `flush()` return `MountError::Closed`. `MountNotFound` for an unknown path. |
+| `RtspServer::remove_mount(path)` | Removes a mount of any kind and frees the path. Every session still set up on it when its turn comes is sent the server-initiated TEARDOWN notice, with up to 1 s for the write, and is then ended, whether the notice went out or not. A connection that has meanwhile set up another mount is left alone, unless its notice was begun and could not be finished: then it is ended too. A kept `MountHandle` of a removed local mount is closed: its pushes and `flush()` return `MountError::Closed`. `MountNotFound` for an unknown path. |
 | `RtspServer::stats()` | `ServerStats` with `active_publishers`, `total_rtp_packets_received`, `total_rtp_bytes_received`, and `total_rtp_packets_sent` / `total_rtp_bytes_sent` (once per reader, RTP headers included; what the operating system took, not what a reader received), and `connections_reset_undelivered` (ended connections reset with bytes not yet acknowledged; one reset to make room can be a healthy end whose acknowledgement was still on the way), which a stopped server still counts. `write_timeouts` and `connections_reset_send_memory` count, for each of two reasons, the connections the server cut itself (see the settings below); each reset connection is in one of the three counts only. |
 | `RtspServerBuilder::allow_udp_media(bool)` | Provisional. Whether SETUPs over UDP and multicast mounts are allowed; unset, yes on `rtsp://` and no on `rtsps://` (a SETUP that offers no TCP-interleaved transport is answered `461`). |
 | `RtspServerBuilder::accept_digest_without_qop(bool)` | Provisional, off. Accepts the Digest answer without `qop` that GStreamer sends, giving up replay protection inside one connection for such answers. |
@@ -675,8 +676,9 @@ the mount's life across publishers:
   source is live: a track takes one SSRC at a time, see the
   [recipe](/docs/cookbook/receiving/rtsp-publish-ingest.md)).
 - `frames_emitted`, `frames_dropped_app` (the application queue was full:
-  it holds one maximum-size 8 MiB access unit, re-muxed, so it fills only
-  when the application stops reading) and `frames_dropped_readers`.
+  it holds one maximum-size 8 MiB access unit, re-muxed, and fills
+  when the application stops reading or when frames come faster than it reads,
+  as held KLV released in one burst can) and `frames_dropped_readers`.
 - `aus_emitted`, `aus_dropped` (including access units before the first
   keyframe) and `aus_reordered`: nonzero means the publisher sends
   B-frames, which the re-muxed TS carries with a PTS and no DTS.

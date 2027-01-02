@@ -56,7 +56,10 @@ impl HlsPublisherBuilder {
         self
     }
 
-    /// Filesystem directory for `.ts` segments + `playlist.m3u8`.
+    /// Filesystem directory for `.ts` segments + `playlist.m3u8`. Give each
+    /// publisher its own: [`build`](Self::build) first deletes every
+    /// `segment_*.ts` and the `playlist.m3u8` already in it, also when it
+    /// then fails to bind.
     pub fn output_dir<P: AsRef<Path>>(&mut self, dir: P) -> &mut Self {
         self.config.output_dir = dir.as_ref().to_path_buf();
         self
@@ -95,7 +98,8 @@ impl HlsPublisherBuilder {
         self
     }
 
-    /// Enable HTTP Basic auth.
+    /// Enable HTTP Basic auth. A build without the `serve` feature starts no
+    /// server and ignores it.
     pub fn basic_auth<S: Into<String>>(&mut self, user: S, pass: S) -> &mut Self {
         self.config.basic_auth = Some((user.into(), pass.into()));
         self
@@ -114,7 +118,8 @@ impl HlsPublisherBuilder {
     /// Let pages of another web origin read the playlist and the segments
     /// (CORS): `*`, or one origin such as `https://ui.example`. Off by
     /// default; see [`HlsConfig::cors_origin`]. [`Self::build`] refuses any
-    /// other text.
+    /// other text, unless no built-in server runs (`no_server`, or a build
+    /// without the `serve` feature): it is ignored then.
     pub fn cors_origin<S: Into<String>>(&mut self, origin: S) -> &mut Self {
         self.config.cors_origin = Some(origin.into());
         self

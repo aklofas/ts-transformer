@@ -81,6 +81,7 @@ impl UdpTransport {
     /// Build a `UdpTransport` from a `udp://...` URL.
     ///
     /// For multicast destinations, applies TTL + iface knobs from the URL.
+    /// An IPv6 group can be sent to on Unix only: elsewhere this fails.
     pub fn connect(url: &str) -> Result<Self, UdpError> {
         let url = UdpUrl::parse(url)?;
         let cfg = url.config.clone();

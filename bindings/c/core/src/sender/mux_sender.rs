@@ -605,6 +605,10 @@ pub unsafe extern "C" fn tst_mux_sender_close(p: *mut TstMuxSender) {
 /// Cancel a `tst_mux_sender_t`. Unblocks a thread parked in any `_send_*`
 /// entry point within one libsrt I/O cycle (~3-10 ms) by closing the
 /// underlying libsrt socket. Safe to call from any thread. Idempotent.
+/// On a connected socket with data the peer has not acknowledged, libsrt
+/// first lingers for that data (up to the linger time, 5 s by default), and
+/// both this call and the parked thread can take that long; a send also ends
+/// at its send timeout, if the URL sets one (`x-sendtimeout`).
 ///
 /// Returns 0 on success, `TST_E_INVALID_CONFIG` if the pointer is null.
 ///

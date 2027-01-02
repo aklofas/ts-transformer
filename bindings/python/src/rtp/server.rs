@@ -800,10 +800,13 @@ impl PyRtspServer {
     /// (`"239.0.0.1"` / `"ff02::1"`); `port` is the destination UDP port.
     /// `ttl` defaults to 1 (link-local); `iface` may be set to a local
     /// IPv4 literal (`"192.168.1.50"`, for an IPv4 group) or an interface
-    /// name (for an IPv6 group; not on Windows) to pin outgoing traffic to a
-    /// specific NIC. It is applied after this call has returned: with one
-    /// the system cannot use, the call still returns a handle, one
-    /// error-level log line names the reason, and the mount sends nothing.
+    /// name (for an IPv6 group) to pin outgoing traffic to a specific NIC.
+    /// An IPv6 group works on Unix only, with or without `iface`. An
+    /// empty `iface`, or one with a space in it, raises `RtspError(MOUNT)`.
+    /// The mount's socket is built by a task the call starts and does not
+    /// wait for: with an interface the system cannot use, or an IPv6 group off Unix, the call
+    /// still returns a handle, one error-level log line names the reason,
+    /// and the mount sends nothing.
     ///
     /// A multicast mount sends to its group without any session, so a
     /// server that does not allow UDP media (an `rtsps://` server unless
@@ -984,7 +987,8 @@ impl PyRtspServer {
         self.inner.local_addr().map(crate::util::addr_tuple)
     }
 
-    /// Graceful shutdown: sends the Notice 5402 teardown to each active
+    /// Graceful shutdown: waits up to 500 ms for the listening socket to
+    /// close, sends the Notice 5402 teardown to each active
     /// session, then waits for the sessions to end, up to
     /// `RtspServerConfig.graceful_shutdown_drain_ms` plus 500 ms; each
     /// session's Notice write (1 s) and closing shutdown (500 ms) have

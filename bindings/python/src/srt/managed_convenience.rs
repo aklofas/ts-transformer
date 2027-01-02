@@ -603,8 +603,9 @@ impl PyManagedMuxSender {
     }
 
     /// Drain every byte the muxer still holds to the transport, raise the
-    /// error that says why something was left, then close the transport — the lossless
-    /// counterpart to `close()`. The sender is closed either way, so call it
+    /// error that says why something was left, then close the transport. Unlike
+    /// `close()` it sends what is still buffered and reports the loss it
+    /// can see. The sender is closed either way, so call it
     /// once: after a `finish()` that raised every later one raises `CLOSED`.
     /// After one that succeeded a second is a no-op unless the sender has
     /// been cancelled (after a cancel every `finish()` raises `CLOSED`). A
@@ -619,7 +620,7 @@ impl PyManagedMuxSender {
     /// lost before the end with nothing left to send, even if the receiver has
     /// everything.
     fn finish(&self, py: Python<'_>) -> PyResult<()> {
-        // lossless shutdown: drains the muxer through the transport, documented to wait behind a send in flight
+        // finish() drains the muxer through the transport, documented to wait behind a send in flight
         match crate::util::allow_threads_parking(py, || {
             self.owned
                 .with_ref_blocking_unless_cancelled(BlockingReason::IsItselfBlocking, |s| {

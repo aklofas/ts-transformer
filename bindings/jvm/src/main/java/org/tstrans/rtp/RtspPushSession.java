@@ -66,7 +66,7 @@ import org.tstrans.shells.EndReason;
  * throws {@code RtspException(CLOSED)}, {@link #isSessionAlive()} reads {@code false},
  * and {@link #close()} and {@link #teardown()} still end the push.
  *
- * <p><b>Ending without loss.</b> {@link #close()} and {@link #teardown()} write the
+ * <p><b>Ending a push.</b> {@link #close()} and {@link #teardown()} write the
  * queued media before the TEARDOWN, and so do {@code MuxSender.finish()} after
  * {@link #intoMuxSender} and {@code Sender.finish()} after {@link #intoSender}. A
  * sender's {@code close()} alone cancels first and can drop frames queued a moment
@@ -447,8 +447,8 @@ public final class RtspPushSession extends NativeHandle {
      * the media queued in the session, then sends TEARDOWN. The sender's {@code close()}
      * cancels the session first, as it does for every transport: media still queued is
      * dropped and TEARDOWN is written without that wait. Call {@code finish()} before
-     * {@code close()} for a lossless end; it does not report the TEARDOWN's answer,
-     * {@link #closeOutcome()} on this session does.
+     * {@code close()} to send what is still buffered. It reports neither queued media that
+     * was lost nor the TEARDOWN's answer: {@link #closeOutcome()} on this session does.
      *
      * <p>A {@link #cancelHandle()} taken from this session before the conversion stays
      * the caller's: fired before the sender's {@code close()}, that close resets as after
@@ -554,7 +554,9 @@ public final class RtspPushSession extends NativeHandle {
      * the media still queued, so to a server that has stopped reading it ends at the client's 5 s
      * write stall, which resets the connection.
      *
-     * <p>After a cancel fired through a {@link #cancelHandle()} it does not wait, and on
+     * <p>After a cancel fired through a {@link #cancelHandle()} it waits neither for the
+     * queued media nor for the TEARDOWN's reply, only up to 500&nbsp;ms for the TEARDOWN to
+     * be written and up to 2&nbsp;s for the client's thread, and on
      * Linux and Android it resets the connection when the kernel still holds bytes of it
      * that it has not sent: the server reads what had reached it, then the reset. What the
      * kernel had not sent is lost, the TEARDOWN with it when it was among that, and a server

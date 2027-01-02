@@ -631,18 +631,21 @@ impl PyMuxSender {
     /// so a push in flight on another thread ends promptly with
     /// the transport's `CLOSED` kind; then drops the underlying
     /// transport (the pipeline `MuxSender::close` is itself cancel-first —
-    /// `finish()` is the lossless alternative on the Rust side). Over
+    /// `finish()` sends what is still buffered and reports the loss it can
+    /// see). Over
     /// `tcp://` and `tcps://` the close waits, with the GIL released, for
     /// the receiver to take what was sent: up to twice the round trip
-    /// (250 ms to 5 s), counted over `tcps://` from the last bytes the
+    /// (250 ms to 5 s; 250 ms on Android), counted over `tcps://` from the
+    /// last bytes the
     /// kernel took, and 5 s at most in all. Idempotent.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         close_owned(py, &self.owned.snapshot().domain, &self.owned)
     }
 
     /// Drain every byte the muxer still holds to the transport, raise the
-    /// error that says why something was left, then close the transport — the lossless
-    /// counterpart to `close()`. The sender is closed either way, so call it
+    /// error that says why something was left, then close the transport. Unlike
+    /// `close()` it sends what is still buffered and reports the loss it
+    /// can see. The sender is closed either way, so call it
     /// once: after a `finish()` that raised every later one raises `CLOSED`.
     /// After one that succeeded a second is a no-op unless the sender has
     /// been cancelled (after a cancel every `finish()` raises `CLOSED`). A
@@ -658,7 +661,7 @@ impl PyMuxSender {
     /// connection was lost before the end, even if the receiver has
     /// everything.
     fn finish(&self, py: Python<'_>) -> PyResult<()> {
-        // lossless shutdown: drains the muxer through the transport, documented to wait behind a send in flight
+        // finish() drains the muxer through the transport, documented to wait behind a send in flight
         match crate::util::allow_threads_parking(py, || {
             self.owned
                 .with_ref_blocking_unless_cancelled(BlockingReason::IsItselfBlocking, |s| {

@@ -387,7 +387,11 @@ class HlsPublisherBuilder:
         ...
 
     def output_dir(self, path: str) -> HlsPublisherBuilder:
-        """Filesystem directory for ``.ts`` segments + ``playlist.m3u8``."""
+        """Filesystem directory for ``.ts`` segments + ``playlist.m3u8``.
+
+        Give each publisher its own: :meth:`build` deletes every
+        ``segment_*.ts`` and the ``playlist.m3u8`` already in it.
+        """
         ...
 
     def segment_duration_ms(self, ms: int) -> HlsPublisherBuilder:
@@ -432,7 +436,8 @@ class HlsPublisherBuilder:
         the server sends no CORS header. A browser's preflight is answered
         before auth; every other request still needs the credentials of
         :meth:`basic_auth`. Text that is no origin raises
-        ``HlsError(kind=INVALID_CONFIG)`` at :meth:`build`.
+        ``HlsError(kind=INVALID_CONFIG)`` at :meth:`build`, unless
+        :meth:`no_server` was called: it is ignored then.
         """
         ...
 
@@ -460,6 +465,13 @@ class HlsPublisherBuilder:
         reading: one that reads slowly can take nothing for a second or more
         at a time, since its kernel may announce new room only in large
         steps. The default (30 000) is far above that.
+        ``min_send_rate`` is the slowest a client may take a response, in
+        bytes a second (default 32 768; 0 turns the rule off). A client that
+        takes less over a write timeout is reset, while a response is sent (at
+        the defaults on Linux one of less than about 0.9 MB is not judged
+        then) and,
+        where the server can count what the kernel holds, after the server has
+        ended the connection.
 
         At ``max_connections`` a newcomer takes the place of an idle
         connection: of the client sources (an IPv4 address or an IPv6 /64)
@@ -501,7 +513,11 @@ class HlsPublisherBuilder:
         Raises ``HlsError`` (``BIND_FAILED`` / ``INVALID_CONFIG`` /
         ``TLS_DISABLED``) per the failure. The builder keeps its settings,
         also after a refused build: another ``build()`` builds another
-        publisher with them.
+        publisher with them. ``build()`` first deletes every
+        ``segment_*.ts`` and the ``playlist.m3u8`` in the output directory
+        and binds after that, so a second ``build()`` with the same directory
+        deletes a running publisher's files, also when it then raises
+        ``BIND_FAILED``.
         """
         ...
 
@@ -561,8 +577,9 @@ class MuxPublisher:
         self, nal: _BytesLike, *, pts: Any, key_frame: bool = ...
     ) -> None:
         """Push one video access unit (Annex-B). A ``key_frame`` begins a new
-        segment once the open one has reached ``segment_duration`` (the
-        maximum)."""
+        segment once the open one has reached ``segment_duration``; without
+        one in time another frame does, before the open segment is 499 ms
+        longer than that."""
         ...
 
     def push_video_with_dts(

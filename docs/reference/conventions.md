@@ -377,7 +377,7 @@ bind URL takes no query.
 | `source` | Receive only from one sender IP, port not compared; the source address is unverified, and `first` is taken by the first datagram with a payload from anyone (receiver only) | an IP address, or `first` | `udp` |
 | `tos` | IP type of service | decimal, or hex with a `0x` prefix, 0 to 255 | `udp` |
 | `ttl` | Multicast hop limit | decimal 0 to 255 | `udp` |
-| `iface` | Multicast interface | the IPv4 address of a local interface; multicast URLs only. An `rtp://` transport refuses an interface name and any `iface` for an IPv6 group when it opens; an RTSP server's IPv6 multicast mount takes an interface name | `rtp` |
+| `iface` | Multicast interface | the IPv4 address of a local interface; multicast URLs only. An `rtp://` transport refuses an interface name and any `iface` for an IPv6 group when it opens; an RTSP server's IPv6 multicast mount takes an interface name (IPv6 multicast mounts work on Unix only) | `rtp` |
 | `pkt_size` | TS payload bytes per datagram (send URLs only) | positive multiple of 188, at most 65 424 (348 TS packets); default 1316 (seven TS packets); the 12-byte RTP header is added on top, so a datagram is `pkt_size` + 12 bytes | `rtp` |
 | `pt` | Payload type for elementary-stream ingest | 1..=127 except 33 | `rtp` |
 | `rcvbuf` | `SO_RCVBUF` (receive URLs only) | bytes, `K`/`M` suffixes | `rtp` |
@@ -403,7 +403,7 @@ bind URL takes no query.
 | `cert` | Server certificate | PEM file path; an `hlss` publisher | `hls(s)` |
 | `cors_origin` | `Access-Control-Allow-Origin` value; unset sends no CORS header | origin or `*` | `hls(s)` |
 | `key` | Server private key | PEM file path; an `hlss` publisher | `hls(s)` |
-| `max_connections` | Connections served at once; at the cap a newcomer takes the place of an idle one or, failing that, of a stalled one of another client address, or is closed at once | count | `hls(s)` |
+| `max_connections` | Connections served at once; at the cap a newcomer takes the place of an idle one or, failing that, of a stalled one of another client source (an IPv4 address or an IPv6 /64), or is closed at once | count | `hls(s)` |
 | `max_header_bytes` | Largest request head; a larger one is answered 431 | bytes with the `K`/`M` forms, at most 64K | `hls(s)` |
 | `max_headers` | Most header lines in one request; more are answered 431 | count, at most 1024 | `hls(s)` |
 | `min_send_rate` | A client that takes less over each write_timeout while a response is sent is reset; 0 turns it off | bytes a second with the `K`/`M` forms | `hls(s)` |

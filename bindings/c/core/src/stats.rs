@@ -824,9 +824,12 @@ pub struct TstHlsServerStats {
     pub connections_accepted: u64,
     /// Connections closed at once, nothing sent, because `max_connections`
     /// were open and none could give its place. Refusals rising while
-    /// `connections_evicted` stays flat and `write_timeouts` rise mean
-    /// clients of one source that read nothing, such as behind a NAT or
-    /// proxy: no newcomer of their own source takes their places.
+    /// `connections_evicted` stays flat and `write_timeouts` rise can
+    /// mean clients of one source that read nothing, such as behind a NAT or
+    /// proxy: no newcomer of their own source takes their places. Where the
+    /// server does not ask the kernel (neither Linux nor macOS) it can also
+    /// mean clients of any source that take nothing of a connection the
+    /// server has ended, which gives its place to no newcomer.
     pub connections_refused_cap: u64,
     /// Connections that gave their place to a newcomer at the cap: an idle
     /// one, closed, or one of another source than the newcomer's whose

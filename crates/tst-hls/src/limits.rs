@@ -32,14 +32,20 @@ use std::time::Duration;
 /// the close. The server resets the connection when the client takes nothing
 /// for `write_timeout` or less than `min_send_rate` over one, sends more than
 /// 64 KiB, the network reports the connection gone, or the server stops, or,
-/// at the cap, once the client has taken nothing for 3 s (half of
-/// `write_timeout` when shorter) and a newcomer of another source takes its
-/// place (see `max_connections`). A client still reading gets every byte
-/// unless one of these ends it, and the kernel never holds unsent bytes for
-/// more connections than the cap. On Windows the server's stop closes in order
-/// a connection whose client has taken every byte and is still read, its side
-/// being shut by then. The server counts the bytes its kernel holds on Linux,
-/// macOS and Windows 10, version 1703 or later. Where it cannot, the client's
+/// at the cap on Linux and macOS, once the client has taken nothing for 3 s
+/// (half of `write_timeout` when shorter) and a newcomer of another source
+/// takes its place (see `max_connections`). A client still reading gets every
+/// byte unless one of these ends it. On Linux and macOS a connection gives its
+/// place back only when the kernel holds no unsent bytes for it, or with a
+/// reset, which discards them. On Windows that rests on the system's TCP
+/// statistics, which have not been verified on a path that loses packets. On
+/// Windows a connection whose client has taken every byte, while it is still
+/// read on, has the server's side shut, and is then closed, not reset, also
+/// when its client sends more than 64 KiB or the server stops: neither waits
+/// for a last read, and what the system then does with bytes of the client's
+/// that were left unread was not run there. The server counts the bytes its
+/// kernel holds on Linux, macOS and Windows 10, version 1703 or later. Where
+/// it cannot, the client's
 /// end of its side ends the wait with a close, so a client that ends its side
 /// and reads nothing leaves its bytes in the kernel, and a client still
 /// reading one `write_timeout` after the server's end is reset (on Windows
@@ -78,16 +84,33 @@ pub struct HttpLimits {
     /// neither, the newcomer is closed at once, with nothing sent. There is no
     /// number of places per source to set.
     ///
-    /// After a newcomer has taken a place, the server accepts the next one
-    /// only once the connection whose place was taken has closed, so it holds
-    /// `max_connections` sockets and a few open, and clients that connect
-    /// faster than it takes them wait, unaccepted, in the listen queue. A
-    /// connection that waits there is not the server's yet: no limit here
-    /// applies to it, no statistic counts it, and its receive buffer is set
-    /// to 64 KiB only when it is accepted. The server asks for a queue of
-    /// 4 096 connections; the system may cut that (Linux to
+    /// After a newcomer has taken a place, the server gives the connection
+    /// whose place was taken a turn to close before it accepts the next one,
+    /// so it holds `max_connections` sockets and a few open (measured on Linux
+    /// against clients that send nothing, at caps of 64 and 256). A newcomer
+    /// that finds several ended connections whose clients have taken every
+    /// byte takes the place of one, the oldest, and the others keep theirs
+    /// (measured on Linux, on loopback, by the server's own count of its open
+    /// sockets, in a test build that marked every connection at the cap as
+    /// such a one and then connected as many newcomers: 1 over the cap at caps
+    /// of 100 to 1 600; where the newcomers came right behind those
+    /// connections, up to 2 over the cap at 256 and 400, up to 5 at 800 and
+    /// up to 14 at 1 600, in ten runs each).
+    /// Clients that connect faster than the server takes them wait,
+    /// unaccepted, in the listen queue. A connection that waits there is
+    /// not the server's yet: no limit here applies to it, no statistic counts
+    /// it, and its receive buffer is set to 64 KiB only when it is accepted.
+    /// The server asks for a queue of 4 096 connections; the system may cut
+    /// that (Linux to
     /// `net.core.somaxconn`; macOS to `kern.ipc.somaxconn`, 128 unless it
     /// was raised; a Windows Server 2025 machine held 200 when measured).
+    /// Until the accept the system's own receive size applies, so the queue
+    /// can hold memory in the kernel: on Linux 7.0, at its default of 131 072
+    /// bytes, a waiting connection whose client had sent all it could held
+    /// about 114 KiB of it (measured with 50, on loopback), which for 4 096
+    /// of them comes to about 460 MiB (by multiplication, not a bound). When
+    /// the server stops, the connections still in the queue end without an
+    /// answer, and no statistic counts them.
     /// Each newcomer waits its turn behind those ahead of it, and one that
     /// comes to a full queue is not taken: its client repeats the connect a
     /// second or more later, or gives up (measured on Linux, on loopback,
@@ -137,9 +160,11 @@ pub struct HttpLimits {
     /// at such a timeout, a client that reads 32 KiB a second is reset by
     /// `write_timeout` itself (measured: 5.6 to 7.0 s between two writes the
     /// kernel took). A client that pauses longer than the bound while every
-    /// place is held loses its connection to the next newcomer from another
-    /// source (measured: reset 3.1 s into a pause; requested again from the
-    /// start, the segment came whole).
+    /// place is held can lose its connection to a newcomer from another
+    /// source; the places of ended connections whose clients have taken every
+    /// byte (on Windows once the server's look at its count has found that),
+    /// and of idle ones, go first (measured: reset 3.1 s into a pause;
+    /// requested again from the start, the segment came whole).
     ///
     /// Measured on loopback, 100 requests of an honest client from another
     /// address in each run, at a cap of 8 unless named. Against as many clients
@@ -221,7 +246,7 @@ pub struct HttpLimits {
     pub write_timeout: Duration,
     /// The slowest a client may take a response, in bytes a second
     /// (default 32 KiB, 262 kbit/s of payload: a link must carry about
-    /// 275 kbit/s (measured)); 0 turns the rule off. While the
+    /// 275 kbit/s (measured on Linux)); 0 turns the rule off. While the
     /// server sends a response's body, over each `write_timeout` the kernel
     /// must take at least this from it; the time between requests counts
     /// for nothing, and what the first write of a response takes does not

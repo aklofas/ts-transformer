@@ -45,7 +45,12 @@ public final class HlsPublisherBuilder {
      */
     public HlsPublisherBuilder noServer() { this.noServer = true; return this; }
 
-    /** Directory for {@code .ts} segments and {@code playlist.m3u8}. */
+    /**
+     * Directory for {@code .ts} segments and {@code playlist.m3u8}. Give each
+     * publisher its own: {@link #build()} first deletes every
+     * {@code segment_*.ts} and the {@code playlist.m3u8} already in it, also
+     * when it then throws {@code BIND_FAILED}.
+     */
     public HlsPublisherBuilder outputDir(String path) { this.outputDir = Objects.requireNonNull(path, "path"); return this; }
 
     /**
@@ -109,7 +114,8 @@ public final class HlsPublisherBuilder {
      * Not called, the server sends no CORS header. A browser's preflight is
      * answered before auth; every other request still needs the credentials of
      * {@link #basicAuth}. Text that is no origin is refused by {@link #build()}
-     * with {@code INVALID_CONFIG}.
+     * with {@code INVALID_CONFIG}, unless {@link #noServer()} was called: it is
+     * ignored then.
      *
      * @param origin {@code "*"}, or one origin such as {@code "https://ui.example"}
      *     with no path and no trailing slash, written as the browser sends it

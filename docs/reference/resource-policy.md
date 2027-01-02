@@ -431,7 +431,7 @@ sizes too.
   `reader_send_buffer`, for up to two seconds in every three, for as long as
   it likes (by calculation, not run).
 - Connections without a credential can hold every place of `max_sessions` for
-  30 s each (on an `rtsps://` server up to 30 s more, for the TLS handshake),
+  30 s each (on an `rtsps://` server up to 30 s more by default, for the TLS handshake),
   and come again.
 - On Linux and Android with kernel 5.15 or later a publisher has no bound but
   the system's unless `publisher_recv_buffer` is set.
@@ -599,13 +599,13 @@ the HLS guide).
 
 | Queue | Bound | When full | Counter |
 |---|---|---|---|
-| Connections not accepted yet, in the kernel | 4 096 asked for; the system may cut it (Linux: `net.core.somaxconn`; macOS: `kern.ipc.somaxconn`, 128 by default) | the connect is not taken; the client repeats it a second or more later, or gives up | none |
+| Connections not accepted yet, in the kernel | 4 096 asked for; the system may cut it (Linux: `net.core.somaxconn`; macOS: `kern.ipc.somaxconn`, 128 by default); what each has received takes kernel memory: about 114 KiB on Linux 7.0 at its default receive size when the client has sent all it can, so about 460 MiB for 4 096 such (measured with 50 on loopback and multiplied, not a bound) | the connect is not taken; the client repeats it a second or more later, or gives up | none |
 | Connection places | `max_connections`, 256 | evict: of the client sources (IPv4 address, IPv6 /64) with an idle connection (no request in progress, nothing in its kernel buffer), the one that holds the most places closes its oldest for the newcomer; failing one, of the sources other than the newcomer's with a stalled connection (its client has taken nothing for at least 3 s, or half of `write_timeout` when shorter), the one that holds the most places resets the one stalled longest; with neither, refuse: the newcomer is closed at once, nothing sent | `connections_evicted`, `connections_refused_cap` |
 | Kernel send buffer, per connection | `send_buffer`, 256 KiB; the kernel can hold more (see above) | the write waits; a client that takes nothing for `write_timeout`, or less than `min_send_rate` over it, is reset | `write_timeouts` |
 | Kernel receive buffer, per connection | 64 KiB, fixed | the client's writes wait | none |
 | Request head | `max_header_bytes`, `max_headers` | refuse: answered `431` and the connection closed | `heads_too_large` |
 | Handshake, request head, idle keep-alive | `request_timeout`, 10 s | the connection is closed | `request_timeouts`, `tls_handshake_failures` for a failed handshake |
-| Connection ended by the server, bytes still in the kernel | the place under the cap, until the client has taken them; where the server cannot count them, at most one `write_timeout` | a client that takes nothing for `write_timeout`, or less than `min_send_rate` over one, is reset; at the cap, a newcomer of another source takes its place once its client has taken nothing for 3 s (or half of `write_timeout`) | `write_timeouts`, `connections_evicted` |
+| Connection ended by the server, bytes still in the kernel | the place under the cap, until the client has taken them; where the server cannot count them, at most one `write_timeout` | a client that takes nothing for `write_timeout`, or less than `min_send_rate` over one, is reset; at the cap, on Linux and macOS only, a newcomer of another source takes its place once its client has taken nothing for 3 s (or half of `write_timeout` when shorter) | `write_timeouts`, `connections_evicted` |
 | Connection ended by the server, every byte taken, the client's side still open | the place under the cap, 250 ms, while what the client sends is read and discarded (64 KiB over the whole end) | the connection is closed; at the cap, a newcomer takes its place at once (on Windows from the server's next look at its count, up to 50 ms on; one that comes before is refused) | none |
 
 ## RTSP client

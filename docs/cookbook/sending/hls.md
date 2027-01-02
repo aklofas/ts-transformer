@@ -17,9 +17,13 @@
 > `HlsPublisherBuilder::build()` rejects configs that cannot meet this floor.
 
 The `tst-hls` publisher segments your stream to `.ts` files on disk and
-serves them (plus a rolling `.m3u8`) over a built-in HTTP server (or, with `no_server()`, writes the files only). Each
-segment opens on a decodable boundary (PAT → PMT → IDR), so a joining player
-can decode the first segment it fetches. KLV metadata stays inside the
+serves them (plus a rolling `.m3u8`) over a built-in HTTP server (or, with `no_server()`, writes the files only). Through
+`MuxPublisher` each segment begins with PAT and PMT, and on a keyframe when one
+comes in time: a joining player can then decode the first segment it fetches.
+Without a keyframe in time a segment begins on another frame, and a player that
+joins there waits for the next keyframe; a GOP shorter than the segment duration
+is not enough (the guide's
+[segment guarantees](/docs/guides/hls.md#segment-guarantees) say how to choose it). KLV metadata stays inside the
 segments — STANAG 4609-aware players continue to decode telemetry.
 
 See the [HLS guide](/docs/guides/hls.md) for serving guidance, the KLV

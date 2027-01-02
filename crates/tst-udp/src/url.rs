@@ -5,6 +5,7 @@
 //! - `udp://host:port` — unicast send/recv (IP literal or DNS hostname)
 //! - `udp://@group:port` — multicast recv (the `@` prefix is the ffmpeg convention)
 //! - `udp://group:port` (group in 224.0.0.0/4 or ff00::/8) — multicast send
+//!   (to an IPv6 group on Unix only)
 //!
 //! Query parameters: `iface`, `ttl`, `tos`, `rcvbuf`, `sndbuf`, `pkt_size` (send-only), `localaddr`, `source` (receive-only).
 

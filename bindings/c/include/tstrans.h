@@ -2141,9 +2141,12 @@ typedef struct TstHlsServerStats {
   /**
    * Connections closed at once, nothing sent, because `max_connections`
    * were open and none could give its place. Refusals rising while
-   * `connections_evicted` stays flat and `write_timeouts` rise mean
-   * clients of one source that read nothing, such as behind a NAT or
-   * proxy: no newcomer of their own source takes their places.
+   * `connections_evicted` stays flat and `write_timeouts` rise can
+   * mean clients of one source that read nothing, such as behind a NAT or
+   * proxy: no newcomer of their own source takes their places. Where the
+   * server does not ask the kernel (neither Linux nor macOS) it can also
+   * mean clients of any source that take nothing of a connection the
+   * server has ended, which gives its place to no newcomer.
    */
   uint64_t connections_refused_cap;
   /**
@@ -2475,7 +2478,8 @@ typedef struct tst_mount_stats_t {
  * - `frames_emitted`: frames emitted to PLAY readers and the application
  *   transport.
  * - `frames_dropped_app`: frames dropped because the application
- *   transport's queue was full (the application stopped reading).
+ *   transport's queue was full (the application stopped reading, or frames
+ *   came faster than it read).
  * - `frames_dropped_readers`: frames dropped across lagging PLAY readers.
  * - `aus_emitted` / `aus_dropped` / `aus_reordered`: access units of an
  *   elementary publisher muxed, dropped, and muxed with a PTS below an
@@ -3510,7 +3514,8 @@ int tst_hls_publisher_builder_basic_auth(struct TstHlsPublisherBuilder *b,
  * carry none), and a browser's preflight is answered before
  * authentication; every other request still needs the credentials of
  * `tst_hls_publisher_builder_basic_auth`. Text that is no origin makes
- * `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`.
+ * `tst_hls_publisher_builder_build` fail with `TST_E_HLS_CONFIG`, unless the
+ * built-in server is switched off: it is ignored then.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null, or
  * `TST_E_HLS_CONFIG` if `origin` is null / not valid UTF-8.
@@ -3801,9 +3806,9 @@ int tst_hls_publisher_builder_max_segment_duration_ms(struct TstHlsPublisherBuil
 /**
  * Set the slowest a client may take a response, in bytes a second
  * (default 32 768); `0` turns the rule off. A client that takes less over
- * a write timeout is reset, while a response is sent (at the defaults one
- * of less than about 0.9 MB is not judged then) and, where the server can
- * count what the kernel holds, after the server has ended the connection.
+ * a write timeout is reset, while a response is sent (at the defaults on
+ * Linux one of less than about 0.9 MB is not judged then) and, where the
+ * server can count what the kernel holds, after the server has ended the connection.
  * The other limits keep their values.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null.
@@ -3874,6 +3879,10 @@ int tst_hls_publisher_builder_min_send_rate(struct TstHlsPublisherBuilder *b,
 #if defined(TST_HAS_HLS)
 /**
  * Set the filesystem directory for `.ts` segments + `playlist.m3u8`.
+ *
+ * Give each publisher its own: building one first deletes every
+ * `segment_*.ts` and the `playlist.m3u8` already in the directory, also
+ * when the build then fails to bind.
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if `b` is null, or
  * `TST_E_HLS_CONFIG` if `path` is null / not valid UTF-8.
@@ -6283,8 +6292,9 @@ int tst_mux_publisher_send_subtitle(struct TstMuxPublisher *p,
  * `true` for IDR / key frames; a key frame begins a new HLS segment once
  * the open one has reached the segment duration, and that segment is
  * decodable from its first byte. Without a key frame in time another frame
- * begins one, before the open segment is 499 ms longer than that: choose the
- * GOP so that a multiple of it falls into those 499 ms.
+ * begins one, before the open segment is 499 ms longer than that: with a
+ * stream that starts on a key frame and keeps a steady frame cadence, choose
+ * the GOP so that a multiple of it falls into those 499 ms.
  *
  * Returns 0 on success, a negative `TST_E_*` code on failure.
  *
@@ -6332,6 +6342,10 @@ struct TstMuxPublisher *tst_mux_publisher_with_config_hls(struct TstPublisher *h
  * Cancel a `tst_mux_sender_t`. Unblocks a thread parked in any `_send_*`
  * entry point within one libsrt I/O cycle (~3-10 ms) by closing the
  * underlying libsrt socket. Safe to call from any thread. Idempotent.
+ * On a connected socket with data the peer has not acknowledged, libsrt
+ * first lingers for that data (up to the linger time, 5 s by default), and
+ * both this call and the parked thread can take that long; a send also ends
+ * at its send timeout, if the URL sets one (`x-sendtimeout`).
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if the pointer is null.
  *
@@ -7538,6 +7552,10 @@ int tst_raw_receiver_get_socket_stats(struct tst_raw_receiver_t *p,
  * Cancel a `tst_raw_sender_t`. Unblocks a thread parked in `_send`
  * within one libsrt I/O cycle (~3-10 ms) by closing the underlying
  * libsrt socket. Safe to call from any thread. Idempotent.
+ * On a connected socket with data the peer has not acknowledged, libsrt
+ * first lingers for that data (up to the linger time, 5 s by default), and
+ * both this call and the parked thread can take that long; a send also ends
+ * at its send timeout, if the URL sets one (`x-sendtimeout`).
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if the pointer is null.
  *
@@ -11116,11 +11134,13 @@ int tst_rtsp_publish_mount_publisher_info(const struct tst_rtsp_publish_mount_t 
  * `iface_name` is a NUL-terminated string identifying the outbound interface
  * for multicast send: for an IPv4 group the IPv4 address of a local interface
  * (e.g. `"192.168.1.50"`; an interface name cannot be used there), for an
- * IPv6 group an interface name (not on Windows). Pass NULL to let the OS
- * select the default multicast interface. The interface is applied after this
- * call has returned: with one the system cannot use, the call still returns a
- * handle, one error-level log line names the reason, and the mount sends
- * nothing.
+ * IPv6 group an interface name. Pass NULL to let the OS select the default
+ * multicast interface. An IPv6 group works on Unix only, with or without an
+ * interface. An empty `iface_name`, or one with a space in it, fails the
+ * call (`TST_E_RTSP_MOUNT`). The mount's socket is built by a task the call
+ * starts and does not wait for: with an interface the system cannot use, or an IPv6 group off Unix, the call
+ * still returns a handle, one error-level log line names the reason, and the
+ * mount sends nothing.
  *
  * `mux_cfg` is borrowed — the caller retains ownership and must free it.
  *
@@ -12018,9 +12038,8 @@ void tst_rtsp_server_builder_undelivered_timeout_ms(struct TstRtspServerBuilder 
 /**
  * Free the RTSP server handle.
  *
- * Drops the `Box<TstRtspServer>`. `tst_rtsp_server_stop` retires the
- * server; the runtime shuts down when the last reference drops, which may
- * be inside `_free` or inside a call that was still parked. If `_free` is
+ * Drops the `Box<TstRtspServer>`. After a `tst_rtsp_server_stop` that
+ * succeeded no runtime is left for `_free` to shut down. If `_free` is
  * called WITHOUT a prior `_stop`, Drop takes the hard-cancel path: it
  * closes the publish side, fires the sessions' cancel, then shuts the
  * tokio Runtime down with a 5 s budget, which drops the tasks still
@@ -12212,9 +12231,11 @@ int tst_rtsp_server_next_publisher(struct TstRtspServer *server,
  * for the same four. A `tst_rtsp_server_next_publisher` that was already
  * waiting wakes with `TST_E_CLOSED`.
  *
- * `stop` retires the server; the runtime shuts down (at most 5 s) when
- * the last reference drops, which may be inside `tst_rtsp_server_free` or
- * inside a call that was still parked.
+ * `stop` retires the server and releases its runtime, whose shutdown may
+ * take up to 5 s more inside this call. When another call still uses the
+ * server at that moment (a `tst_rtsp_server_next_publisher` that is just
+ * waking, a `tst_rtsp_server_remove_mount`), the shutdown runs inside that
+ * call instead.
  *
  * `drain_ms` is ignored: the drain is the one set with
  * `tst_rtsp_server_builder_graceful_shutdown_drain_ms`. The parameter is
@@ -12459,6 +12480,10 @@ struct TstRtpDemuxReceiver *tst_rtsp_session_into_demux_receiver(struct TstRtspS
  * Cancel a `tst_sender_t`. Unblocks a thread parked in `_send`
  * within one libsrt I/O cycle (~3-10 ms) by closing the underlying
  * libsrt socket. Safe to call from any thread. Idempotent.
+ * On a connected socket with data the peer has not acknowledged, libsrt
+ * first lingers for that data (up to the linger time, 5 s by default), and
+ * both this call and the parked thread can take that long; a send also ends
+ * at its send timeout, if the URL sets one (`x-sendtimeout`).
  *
  * Returns 0 on success, `TST_E_INVALID_CONFIG` if the pointer is null.
  *
@@ -13144,7 +13169,8 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * it sends what is still buffered and reports the loss it can see.
  *
  * The connection then closes in order: the close waits for the receiver
- * to take what was sent, up to twice the round trip (250 ms to 5 s),
+ * to take what was sent, up to twice the round trip (250 ms to 5 s; 250 ms on
+ * Android),
  * counted over `tcps://` from the last bytes the kernel took, and blocks
  * 5 s at most. After `tst_tcp_mux_sender_cancel`,
  * the close resets the connection instead when bytes the sender wrote
@@ -13175,12 +13201,16 @@ struct TstTcpDemuxReceiver *tst_tcp_demux_receiver_open(const char *url,
  * records the receiver had not taken when the close gave up (it took
  * none for its bound, or 5 s had passed), or what the
  * kernel still held when the receiver reset the connection during the
- * close; the last-error string names the bytes. On Linux and Android
- * that is the kernel's count of bytes it had not sent: bytes the receiver
+ * close or kept sending past the close's limit (16 MiB, where a read counts
+ * as at least 1 KiB); the last-error string names the bytes. For TLS records
+ * the number is the bytes of those records; for the rest, on Linux and Android,
+ * it is the kernel's count of bytes it had not sent: bytes the receiver
  * had acknowledged but not read are not counted, and a reset that loses
  * only those returns 0. macOS and Windows give no count: there a reset
- * during the close returns `TST_E_TRANSPORT` whenever the last send met a
- * full send buffer, also when the receiver had read everything. Call it once:
+ * during the close, or a receiver that kept sending past that limit,
+ * returns `TST_E_TRANSPORT` whenever the last send met a full send buffer
+ * or, over `tcps://`, the close began with TLS records still to write, also
+ * when the receiver had read everything. Call it once:
  * after a `_finish` that failed every later one returns `TST_E_CLOSED`. A
  * second call after one that returned 0 returns 0, unless the sender has
  * been cancelled: after `_cancel` every `_finish` returns `TST_E_CLOSED`.
@@ -13703,7 +13733,8 @@ int tst_tcp_receiver_recv_ts(struct TstTcpReceiver *p,
  *
  * The connection then closes in order: the receiver reads what it takes
  * within the close's bound, then the end of the stream. The close waits
- * for it up to twice the round trip (250 ms to 5 s), counted over
+ * for it up to twice the round trip (250 ms to 5 s; 250 ms on Android),
+ * counted over
  * `tcps://` from the last bytes the kernel took, and 5 s at most in all.
  * After
  * `tst_tcp_sender_cancel`, the

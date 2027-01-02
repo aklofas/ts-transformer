@@ -130,7 +130,9 @@ class Transport:
     parked in ``recv()`` leaves only after that ``recv()`` has returned, so
     do not park a ``recv()`` for an answer to a request that is still to be
     sent. ``cancel_handle()`` and ``peer_addr()`` never wait for a parked
-    call; ``close()`` ends it first, within about 100 ms.
+    call; ``close()`` ends it first, within about 100 ms (a ``tcps://``
+    ``send()`` can take longer: TLS first tries to write the records it
+    holds).
 
     Construct via
     ``Transport.builder().url("tcp://host:port").build()``, or obtain
@@ -209,7 +211,11 @@ class Transport:
         conversion raises ``RuntimeError`` and consumes nothing. A transport
         already closed or cancelled raises ``TcpError(kind=CLOSED)``; so does
         a conversion that a ``close()`` or a cancel on another thread
-        overtakes, and the connection then ends as ``close()`` ends it.
+        overtakes, and the connection then ends as ``close()`` ends it. A
+        cancel counts as overtaking only when it lands after the conversion
+        has first looked for one; a cancel that look finds leaves the
+        connection with this object, and its ``close()`` or its collection
+        ends it.
         """
         ...
 

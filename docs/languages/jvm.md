@@ -1066,7 +1066,8 @@ inside the first 376 bytes, and about one random start in 256.
 `close()` cancels first and sends nothing the sender holds. That cancel is
 not yours: a `tcp://` or `tcps://` sender's `close()` closes the connection in
 order, and waits for the receiver to take what was sent: up to twice the
-round trip (250 ms to 5 s), counted over `tcps://` from the last bytes the
+round trip (250 ms to 5 s; 250 ms on Android), counted over `tcps://` from the
+last bytes the
 kernel took, and 5 s at most in all; your own cancel ends that wait within
 about 100 ms. After your own `cancelHandle().cancel()`, `close()` resets it instead
 when bytes it wrote have not left the machine; see
@@ -1278,7 +1279,8 @@ On a `tcp://` or `tcps://` sender your cancel also makes its `close()` reset
 the connection when bytes it wrote have not left the machine. `close()` from
 the other thread wakes the parked call the same way and closes in order:
 what the kernel took is still sent (the close waits for the receiver up to
-twice the round trip, 250 ms to 5 s, counted over `tcps://` from the last
+twice the round trip, 250 ms to 5 s, and 250 ms on Android, counted over
+`tcps://` from the last
 bytes the kernel took and 5 s at most in all, unless your cancel ends the
 wait), and
 what the sender still holds (the woken call's bytes, a partial bundle) is
@@ -1370,7 +1372,7 @@ falls into two groups, and `close()`, which ends the call, stands apart.
 
 | Accessor | While a call is parked | Once closed |
 |---|---|---|
-| `CancelHandle.cancel()` / `isCancelled()` | `cancel()` ends the parked call | quiet |
+| `CancelHandle.cancel()` / `isCancelled()` | `cancel()` ends the parked call; on an SRT sender with a linger it can itself take that long (see below) | quiet |
 | `cancelHandle()` | a new handle | throws `IllegalStateException` |
 | `isAlive()` | `true` — a parked call means the object is open | `false` |
 | `localAddr()` (`srt.Listener`, `H264Receiver`) | the value captured when the object was built | throws `IllegalStateException` |
@@ -1387,7 +1389,8 @@ falls into two groups, and `close()`, which ends the call, stands apart.
 **`close()` ends the parked call first**, then takes the object and closes
 it: so does every class with a `cancelHandle()` but `RtspSession` and
 `RtspServer` (both below). A call parked in a `tcp`, `udp`, `rist` or `rtp`
-transport ends within about 100 ms; one parked in libsrt is woken as the
+transport ends within about 100 ms (a `tcps://` send can take longer: TLS first
+tries to write the records it holds); one parked in libsrt is woken as the
 socket closes, which on a sender with a linger (5 s by default on the managed
 senders) can come only after it, while the peer has not acknowledged
 everything; `cancel()` then takes as long. The close itself can take longer
@@ -1397,8 +1400,8 @@ connection only after your own `cancel()` (see
 Once closed, `close()` is quiet.
 
 `RtspServer.close()` runs the graceful `stop()` before it frees the server,
-so it takes as long as `stop()` (a parked `nextPublisher` does not hold it
-up). `RtspServer.stop(long)` ignores its argument (`gracefulShutdownDrainMs`
+so it takes as long as `stop()`, and up to 5 s more for the native runtime to
+shut down (a parked `nextPublisher` does not hold it up). `RtspServer.stop(long)` ignores its argument (`gracefulShutdownDrainMs`
 sets the wait): it is deprecated and removed in 0.12.0. `OpenCancel.close()`
 frees the object only.
 
@@ -1602,7 +1605,7 @@ try (MuxSender s = MuxSender.open(
 so a parked `send*` ends with `SrtException(CLOSED)` instead of blocking the
 close.
 
-**Lossless shutdown.** `close()` cancels first and abandons pending bytes;
+**Ending a sender.** `close()` cancels first and abandons pending bytes;
 `finish()` drains them, throws the error that says why something was left as `SrtException`, then
 closes. `finish()` does not cancel a parked `send*` first, so it waits behind
 one. Call it once: the sender has ended, so after a `finish()` that threw
@@ -2330,7 +2333,8 @@ counter for that watchdog.
 before the listener takes it. On some platforms the accept itself, or setting
 the socket options of the new connection, then fails, and `accept()` throws
 `TcpException(IO)`; elsewhere `accept()` returns the connection and its
-first receive fails. Either way only that connection is lost: the listener
+first receive fails, or, on macOS with an IPv6 listener, passes it over and
+waits for the next peer. Either way only that connection is lost: the listener
 stays open and the next `accept()` waits for the next peer, so a loop that
 ends on any kind but `CLOSED` lets one stranger stop the server.
 
@@ -2735,7 +2739,7 @@ try (RtspSession session = RtspClient.connect(cfg);
   among that, and a server can also read the TEARDOWN and then meet the
   reset (a server that reads normally sees the same when the cancel comes
   right after a burst of media). Any other end, and a cancel followed
-  by a `close()` on macOS and Windows, ends it at once and in order; a push's `close()` without a cancel first
+  by a `close()` on macOS and Windows, ends it in order; a push's `close()` without a cancel first
   sends its queued media, so to a server that has stopped reading the write
   stall ends it, with a reset. `build()` throws `IllegalArgumentException` below 1 or above 256 MiB.
   `undeliveredTimeoutMs(ms)` (1000 to 60000, else `build()` throws
@@ -2873,7 +2877,8 @@ try (RtspServer server = RtspServer.start(cfg);
     // (getPort() is the kernel's port when port 0 is used).
 }
 // close() performs a graceful Notice 5402 teardown of active sessions (it takes
-// as long as stop(), the drain included), then frees the native server.
+// as long as stop(), the drain included), then frees the native server, whose
+// runtime may take up to 5 s more to shut down.
 // MountHandle.close() frees only the handle wrapper — the mount continues to
 // serve until the server itself is closed.
 ```
@@ -3539,7 +3544,7 @@ every one, with `"*"`) play the stream from another origin (see the
 [HLS guide](/docs/guides/hls.md#pages-on-another-origin-cors)), are on the
 builder. `build()` refuses text that is not an origin written exactly as a
 browser serializes it (the guide has the rule) as
-`INVALID_CONFIG`, `fromUrl` as `URL`. Errors are `HlsException` with `Kind` {`IO`, `INVALID_CONFIG`,
+`INVALID_CONFIG` (ignored with `noServer()`), `fromUrl` as `URL`. Errors are `HlsException` with `Kind` {`IO`, `INVALID_CONFIG`,
 `FINISHED`, `TLS`, `URL`, `BIND_FAILED`, `UNALIGNED_PUSH_TS`, `TLS_DISABLED`,
 `CLOSED`, `INTERNAL`}; a muxer rejection from `MuxPublisher` is a `MuxException`.
 

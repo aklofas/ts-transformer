@@ -42,7 +42,8 @@ impl UdpTransportBuilder {
         self
     }
 
-    /// Multicast TTL / hop limit (1-255).
+    /// Multicast TTL / hop limit, 0 to 255. Not called: the URL's `ttl=`,
+    /// else 8 (see [`UdpConfig::ttl`]).
     pub fn ttl(&mut self, n: u8) -> &mut Self {
         self.config.ttl = Some(n);
         self

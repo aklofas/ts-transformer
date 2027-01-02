@@ -220,7 +220,7 @@ pub const URL_KEYS: &[QueryKey<HlsConfig>] = &[
     QueryKey::new(
         "max_connections",
         &[],
-        "Connections served at once; at the cap a newcomer takes the place of an idle one or, failing that, of a stalled one of another client address, or is closed at once",
+        "Connections served at once; at the cap a newcomer takes the place of an idle one or, failing that, of a stalled one of another client source (an IPv4 address or an IPv6 /64), or is closed at once",
         "count",
         set_max_connections,
     ),

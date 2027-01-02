@@ -460,9 +460,9 @@ pub trait Transport: Send {
     /// close can know that it lost bytes its sends had accepted returns an
     /// error naming them (`tst-tcp`'s `TcpTransport`: TLS records the
     /// receiver had not taken when the close gave up, or what the kernel had
-    /// not sent when the peer reset the connection during the close). Like
-    /// `close` it is
-    /// idempotent: after any end it does nothing and returns `Ok(())`.
+    /// not sent when the peer reset the connection during the close or kept
+    /// sending past the close's limit). Like `close` it is idempotent: after
+    /// any end it does nothing and returns `Ok(())`.
     ///
     /// An end that a latched cancel cut short, a [`TransportCancel::wake`]
     /// included, and that lost something answers

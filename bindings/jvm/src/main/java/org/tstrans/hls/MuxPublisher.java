@@ -70,7 +70,8 @@ public final class MuxPublisher extends NativeHandle {
     /**
      * Push one Annex-B access unit. A key frame begins a new segment once the
      * open one has reached the segment duration; without one in time another
-     * frame does, before the open segment is 499 ms longer than that. Choose the
+     * frame does, before the open segment is 499 ms longer than that. With a
+     * stream that starts on a key frame and keeps a steady frame cadence, choose the
      * GOP so that a multiple of it falls into those 499 ms.
      */
     public void pushVideo(byte[] nal, long pts, boolean keyFrame) throws MuxException, HlsException {

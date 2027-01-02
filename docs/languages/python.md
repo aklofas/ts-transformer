@@ -787,7 +787,8 @@ another thread through `OpenCancel`.
 A cancel-first `close()` is abortive by design: for the raw-bytes
 `Sender`, a partial 7-packet bundle still in the framing buffer is not
 delivered — call `flush()` first when the tail matters, or end with
-`finish()`, the lossless end of both `Sender` and `MuxSender` (no cancel;
+`finish()`, which on both `Sender` and `MuxSender` sends what is still
+buffered and reports the loss it can see (no cancel;
 it waits behind a send parked on another thread, and the shell is closed
 after it). Dropping a `Managed*` shell without `close()` is abortive
 too: the drop cancels first, with the GIL released, rather than retrying
@@ -846,7 +847,8 @@ so senders left open do not hold the exit one close bound each (over
 `tcps://`, TLS records the send buffer has no room for at that moment are
 lost, and the receiver reads a truncated stream). An ordinary close you
 make (`close()`, a `with` exit, a collection before exit) waits for the
-receiver up to twice the round trip (250 ms to 5 s), counted over
+receiver up to twice the round trip (250 ms to 5 s; 250 ms on Android), counted
+over
 `tcps://` from the last bytes the kernel took and 5 s at most in all, with
 the GIL released; close your senders before exit when the receiver must have
 taken everything. A sender you
@@ -857,8 +859,7 @@ bytes it wrote have not left the machine; see
 
 A thread whose native call returns after the exit hook has run (a woken
 receive, a `next_publisher` slice) does not re-enter Python
-right away: it parks for up to 3 s, as CPython does with daemon threads,
-instead of aborting the exit. The process normally ends during that park,
+right away: it parks for up to 3 s. The process normally ends during that park,
 so the call the hook wakes does not raise in the worker, nothing is
 printed, and the process exits 0. Code after that call in the worker (a
 `finally`, a cleanup) does not run, so `close()` your shells before exit
@@ -899,7 +900,7 @@ falls into two groups, and `close()`, which ends the call, stands apart.
 
 | Accessor | While a call is parked | Once closed |
 |---|---|---|
-| `cancel_handle()`, `CancelHandle.cancel()` / `is_cancelled()` | `cancel()` ends the parked call | quiet |
+| `cancel_handle()`, `CancelHandle.cancel()` / `is_cancelled()` | `cancel()` ends the parked call; on an SRT sender with a linger it can itself take that long (see below) | quiet |
 | `is_alive()` | `True` — a parked call means the object is open | `False` |
 | `repr()` | the open form | the `closed` form |
 | `local_addr()` / `local_port()` / `local_addr_port()`, `tcp.Transport.peer_addr()` | the value captured when the object was built | raises `CLOSED` |
@@ -913,7 +914,8 @@ falls into two groups, and `close()`, which ends the call, stands apart.
 
 **`close()` ends the parked call first**, then takes the object and closes
 it, with the GIL released throughout. A call parked in a `tcp`, `udp`,
-`rist` or `rtp` transport ends within about 100 ms; one parked in libsrt
+`rist` or `rtp` transport ends within about 100 ms (a `tcps://` send can
+take longer: TLS first tries to write the records it holds); one parked in libsrt
 is woken as the socket closes, which on a sender with a linger (5 s by
 default on the managed senders) can come only after it, while the peer has
 not acknowledged everything; `cancel()` then takes as long. The close itself
@@ -997,11 +999,12 @@ answer from the program config the sender was built from and never wait
 behind a parked send. `stats()`
 returns a `(SocketStats, MuxerStats)` tuple. There is no `flush()` — bytes
 flush per-send and again on `close()`. `close()` cancels first, then
-drains best-effort; `finish()` is the lossless path.
+drains best-effort; `finish()` sends what is still buffered and reports the
+loss it can see.
 
-**Lossless shutdown.** `close()` is cancel-first and abandons pending
+**Ending a sender.** `close()` is cancel-first and abandons pending
 bytes; `finish()` drains them, raises the error that says why something was left, then closes —
-use it when you need to know the tail reached the wire. `finish()` does
+use it when the tail matters. `finish()` does
 not cancel a parked send first, so it waits behind one; a second
 `finish()` after one that succeeded (or a `finish()` after `close()`) is a
 no-op, and the handle still takes a `close()` afterwards. Call it once: the
@@ -1481,7 +1484,7 @@ with RtspClient.connect(cfg) as session:
   meet the reset (a server that reads normally sees the same when the cancel
   comes right after a burst of media). Any other end,
   a session left open at interpreter exit included, and a cancel followed
-  by a `close()` on macOS and Windows, ends it at once and in order; a push's `close()` without a cancel first
+  by a `close()` on macOS and Windows, ends it in order; a push's `close()` without a cancel first
   sends its queued media, so to a server that has stopped reading the write
   stall ends it, with a reset. Outside 1 byte to 256 MiB
   raises `ValueError`. `undelivered_timeout_ms=` (1000 to 60000, else
@@ -2229,7 +2232,10 @@ never waits for a `send()` or `recv()` running on another thread: it
 raises `RuntimeError` and consumes nothing, and a transport already closed
 or cancelled raises `TcpError(CLOSED)`. So does a conversion that a
 `close()` or a cancel on another thread overtakes, and the connection then
-ends as `close()` ends it.
+ends as `close()` ends it. A cancel counts as overtaking only when
+it lands after the conversion has first looked for one; a cancel that look
+finds raises `CLOSED` too, but the object then still owns the connection, and
+its `close()` or its collection ends it.
 `peer_addr()` returns `(host, port)` and raises `TcpError(CLOSED)` once the
 transport is closed or converted.
 
@@ -2257,7 +2263,9 @@ land in the buffer at the length you passed. `Listener.close()` and
 `Transport.close()` are safe from another thread — a parked
 `accept_blocking()` / `recv()` ends with `TcpError(CLOSED)` within
 ~100 ms, and so does a `send()` stalled behind a full socket buffer (the
-send loop re-checks the cancel at its ~100 ms write-deadline tick). `Transport.cancel_handle()` /
+send loop re-checks the cancel at its ~100 ms write-deadline tick; a
+`tcps://` send can take longer: TLS first tries to write the records it
+holds). `Transport.cancel_handle()` /
 `Listener.cancel_handle()` return a `tcp.CancelHandle` (`cancel()` /
 `is_cancelled()`) that ends a parked call with `TcpError(CLOSED)` without
 freeing the object — the same flag `close()` fires first, as on every
@@ -2528,7 +2536,7 @@ web origin (or of every one, with `"*"`) play the stream from another origin;
 see the [HLS guide](/docs/guides/hls.md#pages-on-another-origin-cors).
 Text that is not an origin written exactly as a browser serializes it (the
 guide has the rule) raises
-`HlsError(INVALID_CONFIG)` at `build()`, and `HlsError(URL)` from `from_url`
+`HlsError(INVALID_CONFIG)` at `build()` (ignored with `no_server()`), and `HlsError(URL)` from `from_url`
 under the URL key `cors_origin`.
 
 `HlsPublisher.server_stats()` returns an `HlsServerStats` (`None` when the

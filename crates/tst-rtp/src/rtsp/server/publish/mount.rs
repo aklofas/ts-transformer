@@ -485,8 +485,9 @@ impl PublishMountState {
 /// packets (⌈8 MiB / 184⌉ = 45 591) in 7-packet frames is 6 513 frames,
 /// plus 64 frames of headroom for PSI, PCR and KLV — 6 577 frames, about
 /// 8.7 MB of 1 328-byte RTP packets when full. The queue holds only what
-/// the application has not read yet, so a draining application never
-/// approaches it. Held KLV released in the same burst narrows the
+/// the application has not read yet, and nothing waits for room in it: it
+/// fills when the application stops reading, or when frames come faster
+/// than it reads. Held KLV released in the same burst narrows the
 /// headroom; see [`PublishMountStats::frames_dropped_app`].
 pub(crate) fn app_queue_bound() -> usize {
     super::limits::PublishLimits::DEFAULT.app_queue_frames()
@@ -585,12 +586,12 @@ tst_core::binding_record! {
         /// Frames dropped because the application transport's queue was full.
         /// The queue holds 6 577 frames (about 8.7 MB): one maximum-size
         /// (8 MiB) elementary access unit, re-muxed, plus 64 frames of
-        /// headroom. It fills only when the application stops reading. Held
-        /// KLV released in one burst (up to the 4 MiB / 4 096-unit hold)
-        /// takes at least one frame for each unit, so 4 096 frames for a hold
-        /// full of small units and more than 7 000 for some mixes of sizes:
-        /// alone, or together with an access unit, it can overflow the queue
-        /// of an application that is not draining it.
+        /// headroom. It fills when the application stops reading, or when
+        /// frames come faster than it reads. Held KLV released in one burst
+        /// (at most 4 MiB in 4 096 units) takes at least one frame for each
+        /// unit, so 4 096 frames for a hold full of small units and more than
+        /// 7 000 for some mixes of sizes: alone, or together with an access
+        /// unit, it can overflow the queue, also while the application reads.
         pub frames_dropped_app: u64,
         /// Frames dropped across PLAY readers that lagged behind the fan-out.
         pub frames_dropped_readers: u64,

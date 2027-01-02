@@ -504,7 +504,7 @@ public class MuxSender extends NativeHandle {
      * with nothing parked simply closes. That cancel is not yours: the connection
      * closes in order, and over {@code tcp://} and {@code tcps://} the close waits
      * for the receiver to take what was sent: up to twice the round trip (250 ms
-     * to 5 s), counted over {@code tcps://} from the last bytes the kernel took,
+     * to 5 s; 250 ms on Android), counted over {@code tcps://} from the last bytes the kernel took,
      * and 5 s at most in all. After your own {@code cancelHandle().cancel()}, a
      * {@code tcp://} or {@code tcps://} connection is reset instead when bytes the
      * sender wrote have not left the machine; a {@link #finish()} before the cancel
@@ -514,9 +514,10 @@ public class MuxSender extends NativeHandle {
 
     /**
      * Drain every byte the muxer still holds to the transport, report the error
-     * that says why something was left, then close the transport — the lossless counterpart to
-     * {@link #close()}. The sender is closed either way, so call it once: after
-     * a call that threw, every later one throws {@code CLOSED}. After one that
+     * that says why something was left, then close the transport. Unlike
+     * {@link #close()} it sends what is still buffered and reports the loss it can see.
+     * The sender is closed either way, so call it once: after a call that threw,
+     * every later one throws {@code CLOSED}. After one that
      * succeeded a second is a no-op unless the sender has been cancelled (after
      * a cancel every call throws {@code CLOSED}). A call after
      * {@link #close()} is a no-op too.

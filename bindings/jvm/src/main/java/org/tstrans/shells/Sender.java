@@ -148,14 +148,16 @@ public class Sender extends NativeHandle {
     }
 
     /**
-     * End the stream, then close the transport: the lossless counterpart to
-     * {@link #close()}. It sends what {@link #flush()} sends, then makes one
+     * End the stream, then close the transport. Unlike {@link #close()} it sends what
+     * is still buffered and reports the loss it can see: it sends what {@link #flush()}
+     * sends, then makes one
      * end-of-stream pass over what the sender still holds: packets behind damage that a
      * later {@link #sendBytes} would have confirmed (three consecutive packet starts
      * reading {@code 0x47}: two whole packets and the first byte of a third are enough)
      * are sent now, because no later call comes. It does NOT cancel first, so a transport
      * that queues (an RTSP push from {@code RtspPushSession.intoSender()}) writes its
-     * queue before it ends; a {@link #sendBytes} parked on another thread holds the
+     * queue before it ends (queued media that was lost is not reported here but by the
+     * session's {@code closeOutcome()}); a {@link #sendBytes} parked on another thread holds the
      * sender and {@code finish()} waits behind it. The sender is closed either way, so
      * call it once: after a call that threw, every later one throws {@code CLOSED}. A
      * second call after one that succeeded, and a call after {@link #close()}, do
@@ -177,11 +179,15 @@ public class Sender extends NativeHandle {
      * deliver what the sends accepted: TLS records the receiver had not taken when the
      * close gave up (it took none for that bound, or 5 s had passed), or what the
      * kernel still held when the receiver reset the connection
-     * during the close. On Linux and Android the message counts the bytes the sender's
+     * during the close or kept sending past the close's limit (16 MiB, where a read counts
+     * as at least 1 KiB). For TLS records the message counts the bytes of those records;
+     * for the rest, on Linux and Android, it counts the bytes the sender's
      * kernel had not yet sent; bytes the receiver had acknowledged but not read are not
      * counted, and a reset that loses only those throws nothing. macOS and Windows give
-     * no count: there a reset during the close throws {@code BROKEN} whenever the last send
-     * met a full send buffer, also when the receiver had read everything.
+     * no count: there a reset during the close, or a receiver that kept sending past that
+     * limit, throws {@code BROKEN} whenever the last send met a full send buffer or, over
+     * {@code tcps://}, the close began with TLS records still to write, also when the
+     * receiver had read everything.
      *
      * <p>It throws {@code BROKEN} after a send that threw {@code BROKEN}, and over
      * {@code srt://} it can also do so when the connection was lost before the end,
@@ -276,7 +282,8 @@ public class Sender extends NativeHandle {
      * {@link #finish()} (or {@link #flush()}) first when the tail matters.
      * That cancel is not yours: the connection closes in order, and over
      * {@code tcp://} and {@code tcps://} the close waits for the receiver to take
-     * what was sent: up to twice the round trip (250 ms to 5 s), counted over
+     * what was sent: up to twice the round trip (250 ms to 5 s; 250 ms on Android),
+     * counted over
      * {@code tcps://} from the last bytes the kernel took, and 5 s at most in all.
      * After your own
      * {@code cancelHandle().cancel()}, a {@code tcp://} or {@code tcps://}

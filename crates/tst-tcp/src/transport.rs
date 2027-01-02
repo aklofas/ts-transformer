@@ -96,12 +96,16 @@ impl InnerStream {
 ///   `Broken`, and is not counted as an error;
 /// - a call already past its entry check may still complete its current I/O
 ///   first (a recv that receives data in that window returns it; a send that
-///   has not yet committed any byte finishes its bounded ≤~100 ms write
-///   attempt) — the *next* call then returns `ExplicitClose`;
+///   has not yet committed any byte finishes its write attempt, ≤~100 ms over
+///   `tcp://`) — the *next* call then returns `ExplicitClose`;
 /// - a send that has already committed a partial prefix keeps writing the
 ///   remainder and observes the flag after each write that leaves some of
-///   it, so within about one ~100 ms write-timeout tick, returning
-///   `ExplicitClose` (the prefix stays on the wire; the transport is dead);
+///   it, so within about one ~100 ms write-timeout tick over `tcp://`. Over
+///   `tcps://` TLS first tries to write the records it holds: with a peer that
+///   does nothing that takes about two ticks (the write, then a read; one on
+///   Windows), and longer while the peer takes a little in every tick. The
+///   send returns `ExplicitClose` (the prefix stays on the wire; the transport
+///   is dead);
 /// - an accepted `tcps://` transport's first send drives the lazy TLS server
 ///   handshake one socket step at a time and re-reads the flag between
 ///   steps, so a cancel during a peer's slow handshake returns
@@ -243,7 +247,8 @@ pub struct TcpTransport {
     end_reason: EndReasonHandle,
     /// Whether the last send that reached the socket met a full send buffer
     /// (a write timed out or took a short count). [`Transport::abandon`]
-    /// reads it where the kernel gives no count of unsent bytes.
+    /// reads it where the kernel gives no count of unsent bytes, and so
+    /// does the ordinary close, beside the TLS records it still holds.
     stalled: bool,
     /// An end ran (`close` from either trait, `finish`, or `abandon`): the
     /// first end wins, so an end after it does nothing.
@@ -713,10 +718,10 @@ impl Transport for TcpTransport {
     /// always 250 ms on Android and wherever else the system gives no
     /// round trip, so a sender on a long path gives up sooner there)
     /// or 5 s after the close began, discarding what the peer sends
-    /// meanwhile as it arrives (past 16 MiB or 4 096 reading passes, once
+    /// meanwhile as it arrives (past 16 MiB, counted as described below, once
     /// every 10 ms). It then shuts down the write side and reads on,
     /// discarding what the peer sends, until the peer's end of file, at most
-    /// 16 MiB or 16 384 reads, whichever comes first, the caller's cancel
+    /// 16 MiB, counted as described below, the caller's cancel
     /// (fired before the close or during it, seen within about one tick), or
     /// the bound (counted over `tcps://` from the last bytes the kernel took,
     /// never past those 5 s). A healthy receiver ends it at once on a local
@@ -758,7 +763,8 @@ impl Transport for TcpTransport {
     /// deliver: `Broken` (cause `Unspecified`) naming the TLS bytes it
     /// dropped at its bound, or the bytes the sender's kernel had not yet
     /// sent when the peer reset the connection or kept sending past the
-    /// close's limit (16 MiB or 16 384 reads). `Ok(())` otherwise, and after
+    /// close's limit (16 MiB, where a read counts as at least 1 KiB).
+    /// `Ok(())` otherwise, and after
     /// any earlier end. It never resets the connection itself.
     ///
     /// A receiver that writes megabytes in pieces of a few hundred bytes
@@ -772,12 +778,15 @@ impl Transport for TcpTransport {
     /// out its bound: the kernel goes on sending them, and a receiver that
     /// sends data after the close loses them to a reset nobody reports.
     ///
-    /// On Linux and Android the number is the kernel's count of bytes it had
+    /// For TLS records the number is the bytes of those records. For the
+    /// rest, on Linux and Android, it is the kernel's count of bytes it had
     /// not sent. Bytes the receiver had acknowledged but not read are lost
     /// to its reset too; they are not counted, and a reset that loses only
     /// those is not reported. macOS and Windows give no count: there a reset
-    /// during the close is reported, without a number, whenever the last send
-    /// met a full send buffer, also when the receiver had read everything.
+    /// during the close, or a peer that kept sending past that limit, is
+    /// reported, without a number, whenever the last send met a full send
+    /// buffer or, over `tcps://`, the close began with TLS records still to
+    /// write, also when the receiver had read everything.
     ///
     /// When the caller's cancel has fired ([`TcpCancelHandle::cancel`], not
     /// only a [`TransportCancel::wake`]), the close does not wait for its
@@ -870,7 +879,15 @@ impl TcpTransport {
         let stop = move || fires.load(Ordering::Acquire) > 0;
         let bound =
             crate::close::close_bound(self.inner.socket().and_then(crate::close::smoothed_rtt));
-        crate::close::close_in_order(&mut self.inner, bound, &stop, self.stalled)
+        // TLS records still held are a last send that met a full send
+        // buffer: rustls took it whole, so no write came back short. Read
+        // before the write-out, which writes them.
+        #[cfg(feature = "tls")]
+        let stalled =
+            self.stalled || matches!(&self.inner, InnerStream::Tls(tls) if tls.holds_unwritten());
+        #[cfg(not(feature = "tls"))]
+        let stalled = self.stalled;
+        crate::close::close_in_order(&mut self.inner, bound, &stop, stalled)
     }
 
     /// Whether the caller's cancel has fired (not only a
@@ -1783,3 +1800,7 @@ mod connect_stream_tests {
         let _ = err; // any io::Error is acceptable; must not panic
     }
 }
+
+#[cfg(all(test, feature = "tls"))]
+#[path = "tls_finish_tests.rs"]
+mod tls_finish_tests;

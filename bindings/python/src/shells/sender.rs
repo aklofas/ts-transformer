@@ -218,7 +218,8 @@ impl PySender {
     /// bundle in the framing buffer is not delivered: `flush()` first, or
     /// `finish()`, when the tail matters. Over `tcp://` and `tcps://` the
     /// close waits, with the GIL released, for the receiver to take what
-    /// was sent: up to twice the round trip (250 ms to 5 s), counted over
+    /// was sent: up to twice the round trip (250 ms to 5 s; 250 ms on
+    /// Android), counted over
     /// `tcps://` from the last bytes the kernel took, and 5 s at most in
     /// all. Idempotent; later calls raise `CLOSED`.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
@@ -230,8 +231,10 @@ impl PySender {
     /// behind damage that three consecutive packet starts reading `0x47`
     /// verify (two whole packets and the first byte of a third are enough)
     /// are sent now (no later call would). Closes the transport without cancelling
-    /// first: the lossless end, also over a transport that queues (an RTSP
-    /// push writes its queue, then TEARDOWN). The sender is closed either
+    /// first: it sends what is still buffered and reports the loss it can
+    /// see. Over an RTSP push it also writes the push's queue, then
+    /// TEARDOWN, and does not report queued media that was lost: read the
+    /// push session's `close_outcome()`. The sender is closed either
     /// way, so call it once: after a `finish()` that raised every later one
     /// raises `CLOSED`. After one that succeeded a later `finish()` does
     /// nothing; a later `close()` never does, and a `finish()` after
@@ -256,7 +259,7 @@ impl PySender {
     /// `BROKEN`, and over `srt://` it can also do so when the connection was
     /// lost before the end, even if the receiver has everything.
     fn finish(&self, py: Python<'_>) -> PyResult<()> {
-        // lossless shutdown: drains through the transport, documented to wait behind a send in flight
+        // finish() drains through the transport, documented to wait behind a send in flight
         match crate::util::allow_threads_parking(py, || {
             self.owned.with_mut_unless_cancelled(|s| s.finish())
         }) {

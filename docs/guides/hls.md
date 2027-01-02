@@ -12,14 +12,17 @@
 > - LIVE / EVENT / VOD modes and `finish_serving` semantics
 > - How to serve segments in production (reverse proxy / CDN / built-in server)
 > - How KLV rides the segments and how a web player reads it
-> - The segment-boundary guarantees (PAT → PMT → IDR) and latency tuning
+> - Where segments begin (PAT → PMT → IDR when a keyframe comes in time:
+>   see [Segment guarantees](#segment-guarantees)) and latency tuning
 
 ## What it is
 
 The HLS publisher lives in its own crate, `tst-hls`. It is **segmenter
 first**: it takes pre-muxed MPEG-TS bytes (or elementary streams, through
-the `MuxPublisher` shell), cuts them into `.ts` segments on decodable
-boundaries, and maintains an RFC 8216 media playlist. The open segment's
+the `MuxPublisher` shell, which begins each segment with PAT and PMT, and on a
+keyframe when one comes in time: see [Segment guarantees](#segment-guarantees)),
+cuts them into `.ts`
+segments, and maintains an RFC 8216 media playlist. The open segment's
 file grows in the output directory until it is cut, and `playlist.m3u8` is
 rewritten there on every cut, in VOD mode only at `finish` (atomically, so a
 reader never sees a torn playlist); the built-in HTTP server renders the
@@ -282,7 +285,8 @@ the two texts byte for byte:
 - no path, no trailing slash and nothing else after the port.
 
 Any other text is refused, in a URL when it is parsed and through a setter when
-the publisher is built.
+the publisher is built (without the built-in server, `no_server()`, the setter's
+text is ignored).
 
 What the server then does:
 
@@ -359,15 +363,30 @@ is counted in `connections_evicted`. With neither, the newcomer is closed at
 once, with nothing sent (counted in `connections_refused_cap`). There is no
 number of places per source to set.
 
-After a newcomer has taken a place, the server accepts the next one only once
-the connection whose place was taken has closed, so it holds `max_connections`
-sockets and a few open, and clients that connect faster than it takes them
-wait, unaccepted, in the listen queue. A connection that waits there is not
-the server's yet: none of the limits above applies to it, no statistic counts
-it, and its receive buffer is set to 64 KiB only when it is accepted. The
+After a newcomer has taken a place, the server gives the connection whose
+place was taken a turn to close before it accepts the next one, so it holds
+`max_connections` sockets and a few open (measured on Linux against clients
+that send nothing, at caps of 64 and 256). A newcomer that finds several ended
+connections whose clients have taken every byte takes the place of one, the
+oldest, and the others keep theirs (measured on Linux, on loopback, by the
+server's own count of its open sockets, in a test build that marked every
+connection at the cap as such a one and then connected as many newcomers: 1
+over the cap at caps of 100 to 1 600; where the newcomers came right behind
+those connections, up to 2 over the cap at 256 and 400, up to 5 at 800 and up to
+14 at 1 600, in ten runs each). Clients that connect faster than the server takes them wait,
+unaccepted, in the listen queue. A connection that
+waits there is not the server's yet: none of the limits above applies to it, no
+statistic counts it, and its receive buffer is set to 64 KiB only when it is accepted. The
 server asks for a queue of 4 096 connections; the system may cut that (Linux
 to `net.core.somaxconn`; macOS to `kern.ipc.somaxconn`, 128 unless it was
-raised; a Windows Server 2025 machine held 200 when measured). Each newcomer
+raised; a Windows Server 2025 machine held 200 when measured). Until the
+accept the system's own receive size applies, so the queue can hold memory in
+the kernel: on Linux 7.0, at its default of 131 072 bytes, a waiting
+connection whose client had sent all it could held about 114 KiB of it
+(measured with 50, on loopback), which for 4 096 of them comes to about
+460 MiB (by multiplication, not a bound).
+When the server stops, the connections still in the queue end
+without an answer, and no statistic counts them. Each newcomer
 waits its turn behind those ahead of it, and one that comes to a full queue is
 not taken: its client repeats the connect a second or more later, or gives up
 (measured on Linux, on loopback, against 2 048 clients that connect, send
@@ -412,9 +431,11 @@ keeps the rule from acting. Under a `write_timeout` below 6 s, a client whose
 acknowledgments come further apart than half of it can lose its place; at such
 a timeout, a client that reads 32 KiB a second is reset by `write_timeout`
 itself (measured: 5.6 to 7.0 s between two writes the kernel took). A client
-that pauses longer than the bound while every place is held loses its
-connection to the next newcomer from another source (measured: reset 3.1 s
-into a pause; requested again from the start, the segment came whole).
+that pauses longer than the bound while every place is held can lose its
+connection to a newcomer from another source; the places of ended connections
+whose clients have taken every byte (on Windows once the server's look at its
+count has found that), and of idle ones, go first (measured: reset 3.1 s into a
+pause; requested again from the start, the segment came whole).
 
 Measured on loopback, 100 requests of an honest client from another address in
 each run, at a cap of 8 unless named. Against as many clients as the cap, or
@@ -479,12 +500,13 @@ proxy's own limits are what keep one client from every place.
 while a response body is being sent: the kernel must take at least that
 many bytes from the server over the window. A player on a link below it
 (262 kbit/s of payload at the default: a link must carry about 275 kbit/s
-(measured)) is reset; a player that pauses for less than `write_timeout` and
+(measured on Linux)) is reset; a player that pauses for less than `write_timeout` and
 then reads fast passes, since the judgment is the window's average, and the
 time between two requests counts for nothing. Only a response that outlasts
 the kernel's buffer and hyper's by a `write_timeout` is judged this way: at
-the defaults a response under about 0.9 MB is not, nor the last 0.9 MB of a
-larger one. Once the server has ended the connection (see "A connection the
+the defaults on Linux a response under about 0.9 MB is not, nor the last
+0.9 MB of a larger one.
+Once the server has ended the connection (see "A connection the
 server ends") the rule holds for what its kernel still has to deliver, however
 small the response, where the server can count that: at the default
 `send_buffer` that is normally less than the 960 KiB a client must take in 30
@@ -542,10 +564,11 @@ waits for the end of the connection sees it up to 50 ms after the last byte.
 The client gets every byte, in order, unless it is reset: when it takes
 nothing for `write_timeout`, takes less than `min_send_rate` over one, sends
 more than 64 KiB after the end, the network reports the connection gone, or
-the server stops, or, at the cap, once it has taken nothing for 3 s (half of
-`write_timeout` when shorter) and a newcomer of another source takes its place
-(see "The cap and eviction"). Once the client has taken every byte the server
-closes the connection: at once when the client has ended its side; otherwise
+the server stops, or, at the cap on Linux and macOS, once it has taken nothing
+for 3 s (half of `write_timeout` when shorter) and a newcomer of another source
+takes its place (see "The cap and eviction"). Once the client has taken every
+byte the server closes the connection: at once when the client has ended its
+side; otherwise
 it goes on reading and discarding what the client sends, within the same
 64 KiB, until the client ends its side or 250 ms have passed, and then closes.
 A close with bytes from the client unread, or with more of them on their way,
@@ -556,10 +579,13 @@ once. On Linux and macOS a newcomer takes the place as soon as the client has
 taken every byte; on Windows once the server's look at its count, every 50 ms,
 has found that, and a newcomer that comes before it is refused. Before the
 close the server reads what has arrived, without a wait: only a client whose
-bytes arrive after that last read can be reset by the close. On Windows the
-server's side is shut while it reads on, so its stop then closes the
-connection in order: the client has every byte. On
-Windows the count of the bytes the client has not taken comes from the
+bytes arrive after that last read can be reset by the close. On Windows a
+connection whose client has taken every byte, while it is still read on, has
+the server's side shut, and is then closed, not reset, also when its client
+sends more than 64 KiB or the server stops: neither waits for a last read, and
+what the system then does with bytes of the client's that were left unread was
+not run there.
+On Windows the count of the bytes the client has not taken comes from the
 system's TCP statistics and has not been verified on a path that loses
 packets: if those count a byte sent again twice, a connection that has had
 many sent again is closed as one whose client has taken every byte, and its
@@ -575,7 +601,9 @@ then, and is counted in `write_timeouts`.
 
 **Descriptors and a disk read.** A connection holds one descriptor, its
 socket; one that is being sent a segment holds a second, the open segment
-file, so the process needs about twice `max_connections` plus a few. A
+file, so the process needs about twice `max_connections` plus a few, among
+them, at the cap, the sockets of connections whose places were just taken (see
+"The cap and eviction"). A
 connection the server has not accepted yet holds none: at the cap those wait
 in the listen queue. A segment is read from disk in chunks of at most 64 KiB
 on the server's one thread, so a slow disk read stalls every connection for
@@ -653,7 +681,8 @@ distinct bind port if each runs its own server, or `no_server()`) — two publis
 same directory will clobber each other's segment numbering and playlist.
 
 One publisher instance is one presentation. A new instance at the same
-output directory deletes the previous files and restarts
+output directory deletes the previous files, also when its server then fails to
+bind, and restarts
 `#EXT-X-MEDIA-SEQUENCE` at 0, and the segment names begin again at
 `segment_00000.ts`. A cache in front of it can then answer with a segment of
 the instance before, so serve each instance under a new URL (another port, or
@@ -749,7 +778,9 @@ the full producer + JavaScript client contract for both hls.js paths.
   before the timeline's highest. After a `cut_segment` of your own such a
   step back marks the segment it opens. A restart that lands where a
   reordered picture would, or that follows a timeline's only access unit and
-  a `cut_segment` of your own, is not told from reordering.
+  a `cut_segment` of your own, is not told from reordering. A jump forward
+  right behind a `cut_segment` of your own is not marked either, unless the
+  publisher has ended a segment by itself since the last video.
   A raw 33-bit PTS wrap is not a restart: spans are measured across it, so
   the wrap alone does not cut and never produces a zero-duration segment.
   The playlist marks the new segment with `#EXT-X-DISCONTINUITY`, as RFC

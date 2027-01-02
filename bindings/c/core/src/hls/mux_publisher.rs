@@ -233,8 +233,9 @@ unsafe fn with_mux_publisher_ref(
 /// `true` for IDR / key frames; a key frame begins a new HLS segment once
 /// the open one has reached the segment duration, and that segment is
 /// decodable from its first byte. Without a key frame in time another frame
-/// begins one, before the open segment is 499 ms longer than that: choose the
-/// GOP so that a multiple of it falls into those 499 ms.
+/// begins one, before the open segment is 499 ms longer than that: with a
+/// stream that starts on a key frame and keeps a steady frame cadence, choose
+/// the GOP so that a multiple of it falls into those 499 ms.
 ///
 /// Returns 0 on success, a negative `TST_E_*` code on failure.
 ///

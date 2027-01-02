@@ -1610,6 +1610,7 @@ version = "0.10.0"
 dependencies = [
  "getrandom 0.4.3",
  "rustls",
+ "socket2",
  "str0m",
  "subtle",
  "thiserror",

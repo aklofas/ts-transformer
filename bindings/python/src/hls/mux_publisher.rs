@@ -253,8 +253,10 @@ impl PyMuxPublisher {
 
     // ── Push family ─────────────────────────────────────────────────────────
 
-    /// Push one video access unit (Annex-B framing). When `key_frame` is
-    /// true the preceding segment is closed before this access unit is pushed.
+    /// Push one video access unit (Annex-B framing). A `key_frame` begins a
+    /// new segment once the open one has reached the segment duration; without
+    /// one in time another frame does, before the open segment is 499 ms
+    /// longer than that.
     #[pyo3(signature = (nal, *, pts, key_frame = false))]
     fn push_video(
         &self,
