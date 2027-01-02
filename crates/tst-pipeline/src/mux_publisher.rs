@@ -1737,12 +1737,23 @@ mod tests {
     fn segmented_sender_matches_mux_publisher_ops() {
         use crate::mux_sender::MuxSender;
         let au = h264_au();
-        let feed = [(0i64, true), (9000, false), (270_000, true)];
+        // (PTS, key frame, accepted): the keyframe is refused once, and the
+        // cut made for it is not made again.
+        let feed = [
+            (0i64, true, true),
+            (9000, false, true),
+            (270_000, true, false),
+            (270_000, true, true),
+        ];
 
         let mp =
             MuxPublisher::with_config(OpLogPublisher { ops: vec![] }, test_muxer_config()).unwrap();
-        for (t, key) in feed {
-            mp.push_video(&au, Pts90khz::new(t), key).unwrap();
+        for (t, key, accepted) in feed {
+            if accepted {
+                mp.push_video(&au, Pts90khz::new(t), key).unwrap();
+            } else {
+                refuse(&mp, t, key);
+            }
         }
         let expected = without_closing_cut(mp.finish().unwrap().ops);
 
@@ -1751,8 +1762,14 @@ mod tests {
             test_muxer_config(),
         )
         .unwrap();
-        for (t, key) in feed {
-            sender.send_video(&au, Pts90khz::new(t), key).unwrap();
+        for (t, key, accepted) in feed {
+            let pts = Pts90khz::new(t);
+            if accepted {
+                sender.send_video(&au, pts, key).unwrap();
+            } else {
+                let refused = sender.send_video(&[0xAB; 64], pts, key).unwrap_err();
+                assert_eq!(refused.input_consumed, Some(false), "{refused:?}");
+            }
         }
         let got = sender.into_inner().into_publisher().ops;
 
@@ -3077,6 +3094,135 @@ mod tests {
         );
         assert_eq!(seen.cuts, [ticks(45_000)], "the cut of finish alone");
         assert!(seen.discontinuous.is_empty(), "{:?}", seen.discontinuous);
+    }
+
+    /// The frame interval and the highest pictures stay as they were too: a
+    /// gap behind the refused picture closes the segment one interval on, a
+    /// picture reordered behind it is no restart, and a restart is one.
+    #[test]
+    fn a_refused_picture_leaves_the_interval_and_the_highest_pictures() {
+        let long = Some(Duration::from_secs(60));
+        let gap = cuts_with_refusals(
+            TARGET,
+            &[
+                (0, true, true),
+                (3_000, false, true),
+                (200_000, false, false),
+                (900_000, false, true),
+                (909_000, false, true),
+            ],
+        );
+        assert_eq!(gap.cuts, [ticks(6_000), ticks(9_000)]);
+        assert_eq!(gap.discontinuous, [0]);
+
+        let reordered = cuts_with_refusals(
+            long,
+            &[
+                (0, true, true),
+                (200_000, false, true),
+                (600_000, false, false),
+                (100_000, false, true),
+                (203_000, false, true),
+            ],
+        );
+        assert_eq!(reordered.cuts, [ticks(203_000)], "the cut of finish alone");
+        assert!(reordered.discontinuous.is_empty());
+
+        let restarted = cuts_with_refusals(
+            long,
+            &[
+                (0, true, true),
+                (200_000, false, true),
+                (600_000, false, false),
+                (203_000, false, true),
+                (10_000, false, true),
+                (19_000, false, true),
+            ],
+        );
+        assert_eq!(restarted.cuts, [ticks(203_000), ticks(9_000)]);
+        assert_eq!(restarted.discontinuous, [0]);
+    }
+
+    /// The same through every video push of the shell, and for a picture that
+    /// the muxer's buffer cannot hold.
+    #[test]
+    fn every_video_push_forgets_a_refused_picture() {
+        use tst_core::codec::misp_time::MispTimestamp;
+        use tst_core::mpegts::mux::{MuxerProgramConfigBuilder, VideoCodec};
+        let misp = MispTimestamp::micros(0xDEAD_BEEF_0000_0001, 0x3F);
+        let mut oversized = vec![0, 0, 0, 1, 0x65];
+        oversized.resize(188 * 40, 0xAB);
+        for (path, too_large) in [
+            ("push_video", false),
+            ("push_video", true),
+            ("push_video_with_dts", false),
+            ("push_video_misp", false),
+        ] {
+            let mut program = MuxerProgramConfigBuilder::new(1, 0x1000);
+            program.add_video(0x100, VideoCodec::H264);
+            let mut config = MuxerConfig::builder();
+            config.add_program(program.build());
+            config.buffer_packets(10);
+            let p = RecordingPublisher {
+                cuts: vec![],
+                discontinuous: vec![],
+                segment_duration: TARGET,
+            };
+            let mp = MuxPublisher::with_config(p, config.build().unwrap()).unwrap();
+            let push = |nal: &[u8], pts: i64, key: bool| {
+                let pts = Pts90khz::new(pts);
+                match path {
+                    "push_video" => mp.push_video(nal, pts, key),
+                    "push_video_with_dts" => mp.push_video_with_dts(nal, pts, pts, key),
+                    _ => mp.push_video_misp(nal, pts, key, &misp),
+                }
+            };
+            push(&h264_au(), 90_000, true).unwrap();
+            push(&h264_au(), 126_000, false).unwrap();
+            if too_large {
+                let refused = push(&oversized, 279_000, false);
+                assert!(
+                    matches!(
+                        refused,
+                        Err(MuxPublisherError::Mux(MuxError::BufferFull { .. }))
+                    ),
+                    "{refused:?}"
+                );
+            } else {
+                let refused = push(&[0xAB; 64], 279_000, false);
+                assert!(
+                    matches!(refused, Err(MuxPublisherError::Mux(MuxError::InvalidNal))),
+                    "{path}: {refused:?}"
+                );
+            }
+            push(&h264_au(), 108_000, false).unwrap();
+            push(&h264_au(), 135_000, false).unwrap();
+            let seen = mp.finish().unwrap();
+            assert_eq!(seen.cuts, [ticks(45_000)], "{path}, {too_large}");
+            assert!(seen.discontinuous.is_empty(), "{path}, {too_large}");
+        }
+    }
+
+    /// The segment cut for a refused picture begins with PAT and PMT,
+    /// whichever unit comes next.
+    #[test]
+    fn the_segment_cut_for_a_refused_picture_begins_with_pat_and_pmt() {
+        for (next_is_klv, pid) in [(false, 0x100), (true, 0x101)] {
+            let mp = MuxPublisher::with_config(Clocked::default(), all_kinds_config()).unwrap();
+            mp.push_video(&h264_au(), Pts90khz::new(0), true).unwrap();
+            mp.push_video(&h264_au(), Pts90khz::new(90), false).unwrap();
+            refuse(&mp, 360_000, true);
+            assert_eq!(mp.stats().cut_calls, 1);
+            let closed = mp.0.with_transport(|t| t.publisher.segments[0].len());
+            let next = Pts90khz::new(360_090);
+            if next_is_klv {
+                mp.push_klv(&[0x11; 40], next, 0).unwrap();
+            } else {
+                mp.push_video(&h264_au(), next, false).unwrap();
+            }
+            let bytes = mp.finish().unwrap().segments.concat();
+            assert_eq!(pids(&bytes[closed..])[..3], [0, 0x1000, pid]);
+        }
     }
 
     #[test]

@@ -1212,6 +1212,7 @@ mod tests {
         assert_eq!(files_in(&dir), before);
 
         let mut sock = std::net::TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         sock.write_all(b"GET /segment_00000.ts HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
             .unwrap();
         let mut resp = Vec::new();
