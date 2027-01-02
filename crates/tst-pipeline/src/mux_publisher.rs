@@ -151,12 +151,13 @@ impl MuxPublisherStatsHandle {
 /// AU, with no open segment yet, opens the first segment without a
 /// zero-duration cut.
 ///
-/// When `min` is `Some`, every video AU first calls
-/// [`Publisher::keyframe_driven`]: nothing is closed, and the publisher
-/// learns that explicit cuts drive segmentation. Metadata or audio pushed
-/// before the first AU stays in segment 0, which the shell cuts once its
-/// media span from the first video AU reaches `min`. A stream without video
-/// sends no such signal and keeps the publisher's own rule.
+/// When `min` is `Some`, [`Publisher::keyframe_driven`] comes before the
+/// first bytes of every video AU, so never for one the muxer refuses:
+/// nothing is closed, and the publisher learns that explicit cuts drive
+/// segmentation. Metadata or audio pushed before the first AU stays in
+/// segment 0, which the shell cuts once its media span from the first video
+/// AU reaches `min`. A stream without video sends no such signal and keeps
+/// the publisher's own rule.
 ///
 /// When video stops and the publisher cuts by itself meanwhile, or when it
 /// gives up a segment ([`Publisher::forced_cuts`] counts both), the next AU, a
@@ -190,7 +191,7 @@ pub struct Segmented<P: Publisher> {
     highest_pts: Option<Pts90khz>,
     highest_before: Option<Pts90khz>,
     /// The PTS marks as the next AU must find them if the muxer refuses the
-    /// one the hook has just seen.
+    /// one the hook has just seen; `None` once that AU's first bytes come.
     before_au: Option<Marks>,
     /// The publisher's [`Publisher::segment_duration`], read once: the
     /// media-time bound a segment may reach. `None` cuts on every keyframe.
@@ -375,6 +376,17 @@ impl<P: Publisher> Segmented<P> {
 
 impl<P: Publisher + Send> Transport for Segmented<P> {
     fn send_bytes(&mut self, msg: &[u8]) -> Result<(), TransportError> {
+        if self.before_au.take().is_some() && self.min_segment.is_some() {
+            // The first bytes of a video AU, so the muxer accepted it.
+            // Keyframes drive this stream's cuts while video arrives, so a
+            // wall-clock fallback (HLS: the raw-relay cut at
+            // `segment_duration`) does not apply. Not sent at construction,
+            // so a stream without video keeps the publisher's own rule; sent
+            // even after metadata or audio bytes, so the segment they opened
+            // is cut by the shell's media-time bound instead of mid-GOP by
+            // the wall clock.
+            self.publisher.keyframe_driven();
+        }
         match self.publisher.push_muxed_ts(msg) {
             Ok(()) => {
                 count(&self.counters.bytes_pushed, msg.len() as u64);
@@ -396,16 +408,6 @@ impl<P: Publisher + Send> Transport for Segmented<P> {
     fn close(&mut self) {}
 
     fn on_video_au(&mut self, pts: Pts90khz, key_frame: bool) -> Result<bool, TransportError> {
-        if self.min_segment.is_some() {
-            // Keyframes drive this stream's cuts while video arrives, so a
-            // wall-clock fallback (HLS: the raw-relay cut at
-            // `segment_duration`) does not apply. Not sent at construction,
-            // so a stream without video keeps the publisher's own rule; sent
-            // even after metadata or audio bytes, so the segment they opened
-            // is cut by the shell's media-time bound instead of mid-GOP by
-            // the wall clock.
-            self.publisher.keyframe_driven();
-        }
         let mut cut = false;
         let mut restarted = false;
         if let (Some(last), true) = (self.last_video_pts, self.publisher_cut()) {
@@ -2301,16 +2303,22 @@ mod tests {
     }
 
     /// A publisher that reports a bound gets a `keyframe_driven` signal before
-    /// each video AU's bytes and none at construction; one that reports no
-    /// bound gets nothing. No cut is sent for it.
+    /// each video AU's bytes, none at construction and none for an AU the
+    /// muxer refuses; one that reports no bound gets nothing. No cut is sent
+    /// for it.
     #[test]
-    fn a_bounded_publisher_is_told_of_every_video_au() {
+    fn a_bounded_publisher_is_told_of_every_accepted_video_au() {
         for bound in [TARGET, None] {
             let p = Bounded(OpLogPublisher { ops: vec![] }, bound);
             let mp = MuxPublisher::with_config(p, test_muxer_config()).unwrap();
             assert!(
                 mp.0.with_transport(|t| t.publisher.0.ops.is_empty()),
                 "nothing reaches the publisher at construction"
+            );
+            refuse(&mp, 0, true);
+            assert!(
+                mp.0.with_transport(|t| t.publisher.0.ops.is_empty()),
+                "nor does anything of a refused AU"
             );
             mp.push_video(&h264_au(), Pts90khz::new(0), true).unwrap();
             mp.push_video(&h264_au(), Pts90khz::new(3000), false)

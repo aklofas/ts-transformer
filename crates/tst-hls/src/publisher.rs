@@ -481,6 +481,97 @@ mod tests {
         }
     }
 
+    /// Every 100 ms for `total_ms`, one picture (a keyframe every 2 s), which
+    /// the muxer refuses while its time is in `refused`, and one KLV unit,
+    /// under a 2 s target. Returns what is listed: each segment's length, the
+    /// time it was open on the clock, and which ones are marked discontinuous.
+    fn with_pictures_refused(
+        label: &str,
+        total_ms: u64,
+        refused: std::ops::Range<u64>,
+    ) -> (Vec<u64>, Vec<u64>, Vec<usize>) {
+        use tst_core::mpegts::common::Pts90khz;
+        let (p, clock) = scripted(label, ms(2000));
+        let state = Arc::clone(&p.state);
+        let shell = mux_shell(p);
+        let t0 = *clock.lock().unwrap();
+        let (mut opened, mut open_for) = (None, Vec::new());
+        for at in (0..=total_ms).step_by(100) {
+            *clock.lock().unwrap() = t0 + ms(at);
+            let pts = Pts90khz::from_millis(at as i64);
+            let mut closed = |opens: bool| {
+                if listed(&state).len() > open_for.len() {
+                    open_for.push(at - opened.take().unwrap());
+                }
+                if opens {
+                    opened.get_or_insert(at);
+                }
+            };
+            let accepted = !refused.contains(&at);
+            let nal: &[u8] = if accepted {
+                &[0, 0, 0, 1, 0x65, 0x88, 0x84, 0]
+            } else {
+                &[0xAB; 64]
+            };
+            let pushed = shell.push_video(nal, pts, at % 2000 == 0);
+            assert_eq!(pushed.is_ok(), accepted, "{pushed:?}");
+            closed(accepted);
+            shell.push_klv(&KLV, pts, 0).unwrap();
+            closed(true);
+        }
+        let lengths = listed(&state);
+        let marked = {
+            let s = state.lock().unwrap();
+            let segments = s.segmenter.visible_segments().iter().enumerate();
+            segments
+                .filter(|(_, s)| s.discontinuity)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        shell.finish().unwrap();
+        (lengths, open_for, marked)
+    }
+
+    /// Pictures that the muxer refuses do not rest the publisher's clock: a
+    /// stream of metadata beside them is cut like one without video.
+    #[test]
+    fn metadata_beside_refused_pictures_alone_is_cut_by_the_clock() {
+        let (lengths, open_for, marked) = with_pictures_refused("all-refused", 60_000, 0..60_001);
+        assert_eq!(lengths, [2000; 30]);
+        assert_eq!(open_for, lengths);
+        assert!(marked.is_empty(), "{marked:?}");
+    }
+
+    /// Pictures refused from 3 s to 15 s: the segments go on. The clock cuts
+    /// at the target, and the next refused picture answers that cut with one
+    /// of its own, 100 ms on; the video that returns stands behind a mark.
+    #[test]
+    fn a_run_of_refused_pictures_does_not_stop_the_segments() {
+        let (lengths, open_for, marked) =
+            with_pictures_refused("run-refused", 20_000, 3000..15_000);
+        assert_eq!(
+            lengths,
+            [
+                2000, 1700, 2000, 100, 2000, 100, 2000, 100, 2000, 100, 2000, 100, 2400, 2400
+            ]
+        );
+        // The last segment begun without video is open from 14.2 s.
+        let mut open = lengths.clone();
+        open[12] = 3200;
+        assert_eq!(open_for, open);
+        assert_eq!(marked, [4, 6, 8, 10, 12]);
+    }
+
+    /// The same when no picture is accepted again.
+    #[test]
+    fn refused_pictures_to_the_end_do_not_stop_the_segments() {
+        let (lengths, open_for, _) = with_pictures_refused("rest-refused", 60_000, 3000..60_001);
+        assert_eq!(open_for, lengths);
+        assert!(lengths.iter().all(|&l| l <= 2000), "{lengths:?}");
+        let covered: u64 = lengths.iter().sum();
+        assert!(covered >= 58_000, "{covered} ms listed of 60 000");
+    }
+
     /// 30 frames a second, a keyframe every 2 s; the segment is given up at
     /// frame 55. What follows begins a segment of its own: it is not listed
     /// with the media time of the lost one.
