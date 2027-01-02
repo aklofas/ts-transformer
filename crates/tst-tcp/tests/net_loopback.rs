@@ -10,6 +10,7 @@ use tst_core::transport::{BrokenCause, EndReason, RecvTransport, Transport, Tran
 use tst_tcp::TcpListener;
 use tst_tcp::TcpTransport;
 use tst_tcp::error::TcpError;
+use tst_test_helpers::capability::skip_unless_required;
 
 #[test]
 fn caller_sender_to_std_listener() {
@@ -577,4 +578,42 @@ fn recv_end_reason_loopback_is_cancelled_or_clean_teardown() {
         "got {r:?}"
     );
     assert_eq!(reason.get(), Some(EndReason::CleanTeardown));
+}
+
+/// A connection that was reset before the listener took it does not fail
+/// the accept: the ordinary connection behind it is handed out. macOS hands
+/// the reset one out of an IPv6 listener's queue without an address, and it
+/// is passed over; elsewhere it is returned first, and its first receive
+/// fails.
+#[test]
+fn a_connection_reset_in_the_queue_does_not_fail_the_accept_of_the_next() {
+    const RESETS: usize = 3;
+    let listener = match TcpListener::bind("[::1]:0".parse().unwrap()) {
+        Ok(l) => l,
+        Err(e) => return skip_unless_required("IPV6", format!("no IPv6 loopback bind: {e}")),
+    };
+    let addr = listener.local_addr().unwrap();
+    for _ in 0..RESETS {
+        let gone = std::net::TcpStream::connect(addr).unwrap();
+        socket2::SockRef::from(&gone)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+        drop(gone);
+    }
+    // Loopback delivers in order: once this one is connected, the resets
+    // before it have reached the listener.
+    let mut next = std::net::TcpStream::connect(addr).unwrap();
+    next.write_all(&[0x47u8; 188]).unwrap();
+    let next_addr = next.local_addr().unwrap();
+
+    let mut accepted = (0..=RESETS)
+        .map(|i| {
+            listener
+                .accept_blocking()
+                .unwrap_or_else(|e| panic!("accept {i}: {e:?}"))
+        })
+        .find(|t| t.peer() == next_addr)
+        .expect("the ordinary connection is handed out");
+    let mut buf = [0u8; 1024];
+    assert_eq!(accepted.recv_bytes(&mut buf).unwrap(), 188);
 }
