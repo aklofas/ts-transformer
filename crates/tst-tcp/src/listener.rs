@@ -6,6 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use socket2::SockRef;
 use tst_core::cancel::{ACCEPT_POLL_INTERVAL, FlagCancel};
 
 use crate::config::TcpConfig;
@@ -145,6 +146,12 @@ impl TcpListener {
     /// `Closed`. An `accept()` or a setup step that fails after a close or
     /// cancel reports `Closed` too, not the failure.
     ///
+    /// A connection its peer reset before this call took it is returned,
+    /// and its first read fails; on macOS it comes from an IPv6 listener
+    /// without an address, and this call passes it over and waits for the
+    /// next one. On an IPv4 listener there it fails this call with
+    /// [`TcpError::Io`]; the listener stays usable.
+    ///
     /// A cancelled or closed listener's parked or later `accept_blocking`
     /// returns [`TcpError::Closed`]: the `TcpError` layer carries no cancel
     /// variant and a listener is not a `Transport`. `close()` latches the
@@ -172,8 +179,16 @@ impl TcpListener {
             if !self.alive.load(Ordering::Acquire) {
                 return Err(TcpError::Closed);
             }
-            match self.inner.accept() {
-                Ok(pair) => break pair,
+            // Through `socket2`, which zeroes the address before the call:
+            // std's `accept` reads what nobody wrote there, and answers an
+            // error or panics by what it finds.
+            match SockRef::from(&self.inner).accept() {
+                Ok((sock, peer)) => match peer.as_socket() {
+                    Some(peer) => break (std::net::TcpStream::from(sock), peer),
+                    // Already gone: macOS hands out a connection that was
+                    // reset in an IPv6 listener's queue without an address.
+                    None => continue,
+                },
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     // Nothing pending: sleep one short poll tick, then
                     // re-check the flag. ACCEPT_POLL_INTERVAL (5 ms), not

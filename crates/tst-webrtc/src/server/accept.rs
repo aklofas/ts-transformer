@@ -16,6 +16,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use socket2::SockRef;
 use str0m::change::SdpOffer;
 use subtle::ConstantTimeEq;
 use tracing::debug;
@@ -225,24 +226,41 @@ fn next_backoff(previous: Option<Duration>) -> Duration {
     })
 }
 
+/// Takes the next connection from the queue. `None`: it came without an
+/// address, as macOS hands out one that was reset in an IPv6 listener's
+/// queue, and is closed.
+///
+/// Through `socket2`, which zeroes the address before the call: std's
+/// `accept` reads what nobody wrote there, and answers an error or panics by
+/// what it finds.
+fn accept(listener: &TcpListener) -> io::Result<Option<(TcpStream, SocketAddr)>> {
+    let (socket, peer) = SockRef::from(listener).accept()?;
+    Ok(peer.as_socket().map(|peer| (socket.into(), peer)))
+}
+
 /// Accepts connections until the shutdown flag is set.
 ///
 /// A failed `accept()` (out of descriptors, an aborted connection) never
 /// stops the server, and never makes the loop spin: each failure waits
 /// [`next_backoff`] before the next attempt, checking the shutdown flag
-/// every 50 ms, and a successful accept resets the wait.
+/// every 50 ms, and a successful accept resets the wait. A connection
+/// without an address left the queue, and an interrupted call failed for no
+/// lasting cause: the next attempt follows at once.
 fn run(listener: &TcpListener, shared: &Arc<Shared>) {
     let mut backoff = None;
     loop {
-        let accepted = listener.accept();
+        let accepted = accept(listener);
         if shared.shutdown.load(Ordering::Acquire) {
             return;
         }
         match accepted {
-            Ok((stream, peer)) => {
+            Ok(Some((stream, peer))) => {
                 backoff = None;
                 serve(stream, peer, shared);
             }
+            Ok(None) => debug!("WHEP accept: the connection was already gone"),
+            // std's accept retries this itself, socket2's does not.
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => {
                 let wait = next_backoff(backoff);
                 backoff = Some(wait);
