@@ -1,5 +1,5 @@
-# Throwaway, never merged: what `accept` answers on each runner for a
-# connection its client reset while it waited in the listen queue.
+# Throwaway, never merged: what the library's accept does on each runner with
+# connections their clients reset while they waited in the listen queue.
 name: measure-accept-after-reset
 
 on:
@@ -11,23 +11,39 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
+  SRT_FORCE_VENDORED: '1'
+  RIST_FORCE_VENDORED: '1'
+  # A runner without IPv6 loopback fails the socket tests instead of skipping.
+  TST_REQUIRE_IPV6: '1'
+  ROUNDS: '20'
+  FILTER: >-
+    (package(=tst-tcp) & test(=listener::without_an_address_tests::accept_passes_over_connections_without_an_address))
+    + (package(=tst-webrtc) & test(=server::accept::tests::connections_without_an_address_are_passed_over_without_a_wait))
+    + (package(=tst-tcp) & test(=a_connection_reset_in_the_queue_does_not_fail_the_accept_of_the_next))
+    + (package(=tst-webrtc) & test(=accept::connections_reset_in_the_queue_do_not_hold_up_the_next_request))
 
 jobs:
-  measure:
-    name: measure (${{ matrix.runner }})
+  tests:
+    name: tests (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-26, ubuntu-latest, ubuntu-24.04-arm]
+        include:
+          - runner: macos-15
+            platform: macos-arm64
+          - runner: macos-26
+            platform: macos-arm64
+          - runner: ubuntu-latest
+            platform: linux-x86_64
+          - runner: windows-latest
+            platform: windows-msvc
     defaults:
       run:
         shell: bash
-        working-directory: measure-accept
     steps:
       - name: The system's version
-        working-directory: .
         run: |
           uname -a
           case "$(uname)" in
@@ -37,25 +53,35 @@ jobs:
           esac
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
 
-      - name: The pinned Rust toolchain
-        run: |
-          channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' ../rust-toolchain.toml)
-          rustup toolchain install "$channel" --profile minimal --no-self-update
-          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/build-prereqs
+        with:
+          platform: ${{ matrix.platform }}
 
-      - name: std alone
-        if: ${{ !cancelled() && runner.os != 'Windows' }}
+      - name: Rust toolchain, cargo-nextest
+        uses: ./.github/actions/rust-setup
+        with:
+          nextest: 'true'
+
+      - name: Compile the tests
+        run: cargo nextest run -p tst-tcp -p tst-webrtc --all-features --no-run
+
+      - name: The tests the filter names
+        run: cargo nextest list -p tst-tcp -p tst-webrtc --all-features -E "$FILTER"
+
+      - name: The tests, each round on its own
+        timeout-minutes: 30
         run: |
-          rustup toolchain install stable nightly --profile minimal --no-self-update
-          for toolchain in "$RUSTUP_TOOLCHAIN" stable nightly; do
-            rustc "+$toolchain" -V
-            for level in 0 1 2 3; do
-              rustc "+$toolchain" --edition 2024 -C opt-level=$level -o minimal minimal.rs
-              for time in 1 2 3 4 5 6 7 8 9 10; do
-                code=0
-                ./minimal > minimal.txt 2>&1 || code=$?
-                echo "ALONE $toolchain opt-level=$level exit=$code: $(tail -n 4 minimal.txt | tr '\n' ' ')"
-              done
-            done
+          failed=0
+          for round in $(seq "$ROUNDS"); do
+            code=0
+            cargo nextest run -p tst-tcp -p tst-webrtc --all-features -E "$FILTER" \
+              --no-fail-fast --retries 0 --status-level pass --final-status-level none \
+              --success-output immediate --failure-output immediate 2>&1 || code=$?
+            echo "ROUND $round exit=$code"
+            [ "$code" = 0 ] || failed=$((failed + 1))
           done
+          echo "ROUNDS WITH A FAILURE: $failed of $ROUNDS"
+          [ "$failed" = 0 ]
