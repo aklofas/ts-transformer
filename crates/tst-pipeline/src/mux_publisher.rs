@@ -127,8 +127,8 @@ impl MuxPublisherStatsHandle {
 ///    source that repeats a timeline shorter than the segment (longer than
 ///    1 s), which never falls behind the segment's start. A restart that
 ///    lands between that AU and the highest one, or that follows a
-///    timeline's only AU and a cut of the caller's, is not told from
-///    reordering.
+///    timeline's only AU and a cut of the caller's or one made for a refused
+///    AU (below), is not told from reordering.
 ///
 ///    After a cut of the caller's ([`MuxPublisher::cut_segment`]) the shell
 ///    has no segment open. Such a step back is a reset there too: what the
@@ -136,7 +136,8 @@ impl MuxPublisherStatsHandle {
 ///    (a cut with a zero duration), and the segment this AU opens is
 ///    marked discontinuous. A jump forward there is not marked, unless the
 ///    publisher has ended a segment by itself since the last AU: the segment
-///    it opens is listed as the next one of the same timeline.
+///    it opens is listed as the next one of the same timeline. Nor is a jump
+///    forward behind a cut that was made for a refused AU.
 ///
 ///    The 1 s is also the presentation-reorder limit. When a cut opens a
 ///    segment on an AU whose decode-order successors present more than 1 s
@@ -173,7 +174,11 @@ impl MuxPublisherStatsHandle {
 /// An AU that the muxer refuses (a full buffer, a malformed NAL) is no part
 /// of the timeline: no later cut is timed by it
 /// ([`Transport::on_video_au_refused`]). A cut that was made for it stands,
-/// and the next AU begins the new segment without another one.
+/// with its duration, and the next AU begins the new segment without another
+/// one, unless the publisher has ended a segment by itself in between. After
+/// a cut for a refused AU whose stale PTS read as a reset, a stream that goes
+/// on where it was is judged as a new timeline: a picture reordered by more
+/// than 1 s behind its first two AUs reads as a reset.
 pub struct Segmented<P: Publisher> {
     publisher: P,
     /// PTS of the first AU pushed into the segment currently being built;
