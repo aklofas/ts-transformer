@@ -259,7 +259,7 @@ fn run(listener: &TcpListener, shared: &Arc<Shared>) {
                 serve(stream, peer, shared);
             }
             Ok(None) => debug!("WHEP accept: the connection was already gone"),
-            // std's accept retries this itself, socket2's does not.
+            // On Unix std's accept retries this itself, socket2's does not.
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => {
                 let wait = next_backoff(backoff);

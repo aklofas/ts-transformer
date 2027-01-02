@@ -2334,9 +2334,9 @@ before the listener takes it. On some platforms the accept itself, or setting
 the socket options of the new connection, then fails, and `accept()` throws
 `TcpException(IO)`; elsewhere `accept()` returns the connection and its
 first receive fails, or, on macOS with an IPv6 listener, passes it over and
-waits for the next peer. Either way only that connection is lost: the listener
-stays open and the next `accept()` waits for the next peer, so a loop that
-ends on any kind but `CLOSED` lets one stranger stop the server.
+waits for the next peer. In every case only that connection is lost: the
+listener stays open and the next `accept()` waits for the next peer, so a loop
+that ends on any kind but `CLOSED` lets one stranger stop the server.
 
 **Descriptors running out.** When the process has no file descriptor left,
 `accept()` throws `TcpException(IO)` at once on every call until one is
