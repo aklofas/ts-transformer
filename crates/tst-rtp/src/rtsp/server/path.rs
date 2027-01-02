@@ -48,7 +48,7 @@ pub(crate) fn extract_mount_path(uri: &str) -> String {
 /// Shared normalization for [`extract_mount_path`] and the publisher
 /// SETUP path's announced-`a=control`-aware mount-path derivation (see
 /// [`crate::rtsp::server::publish::handlers::handle_setup_record`]):
-/// strip scheme + authority, strip a trailing query string, strip every
+/// strip a trailing query string, strip scheme + authority, strip every
 /// trailing slash, then strip the last `/`-delimited path segment when
 /// `strip_last` says it's a per-media control segment (not part of the
 /// registered mount path), then strip every trailing slash again.
@@ -67,26 +67,20 @@ fn normalized_path(uri: &str) -> &str {
 }
 
 /// `uri` without scheme, authority and query string, and nothing else: the
-/// path exactly as the peer spelled it. An on-demand ANNOUNCE validates this
-/// form, because the normalised key would silently rename `/new/` to `/new`.
+/// path exactly as the peer spelled it; `"/"` for a URI that has none. An
+/// on-demand ANNOUNCE validates this form, because the normalised key would
+/// silently rename `/new/` to `/new`.
 pub(crate) fn request_path(uri: &str) -> &str {
-    // Strip scheme + authority if present.
-    let path_start = if let Some(after_scheme) = uri.strip_prefix("rtsp://") {
-        after_scheme
-            .find('/')
-            .map(|idx| &after_scheme[idx..])
-            .unwrap_or("/")
-    } else if let Some(after_scheme) = uri.strip_prefix("rtsps://") {
-        after_scheme
-            .find('/')
-            .map(|idx| &after_scheme[idx..])
-            .unwrap_or("/")
-    } else {
-        uri
+    // The query goes first: it may hold a `/`, which in a URI without a path
+    // (`rtsp://h?token=a/b`) would be taken for the path's.
+    let uri = uri.split('?').next().unwrap_or(uri);
+    let Some(after_scheme) = uri
+        .strip_prefix("rtsp://")
+        .or_else(|| uri.strip_prefix("rtsps://"))
+    else {
+        return uri;
     };
-    // Strip any trailing query string; v1 matches the bare path component
-    // of the mount as registered.
-    path_start.split('?').next().unwrap_or(path_start)
+    after_scheme.find('/').map_or("/", |i| &after_scheme[i..])
 }
 
 /// `path` (already without trailing slashes) minus its last `/`-delimited
@@ -156,8 +150,10 @@ fn last_segment_of_path(uri: &str) -> Option<&str> {
 /// already does. It counts when the path without it is the publisher's
 /// mount; a control may be spelled like the mount's last segment
 /// (`/pub/cam?key=abc/cam`), and then the one behind the query is meant.
-/// Else the text behind the query's last `/` is tried, and a control in the
-/// path of another mount is left for the caller to refuse.
+/// Else the text behind the query's last `/` is tried, when the whole path
+/// is the publisher's mount: behind any other path (`/pub/stream=0/?x=/stream=0`)
+/// it is the query's own. A control in the path of another mount is left for
+/// the caller to refuse.
 pub(crate) fn announced_control<'a>(
     uri: &'a str,
     publish: &PublishSession,
@@ -170,7 +166,7 @@ pub(crate) fn announced_control<'a>(
         return in_path;
     }
     control_behind_query(uri)
-        .filter(|control| !control.is_empty())
+        .filter(|control| !control.is_empty() && normalized_path(uri) == publish.mount.path)
         .and_then(|control| Some((publish.track_for_raw_segment(control)?, None)))
         .or(in_path)
 }
@@ -253,6 +249,23 @@ mod tests {
         assert_eq!(request_path("rtsp://h:554/new/trackID=0"), "/new/trackID=0");
         assert_eq!(request_path("rtsps://h"), "/");
         assert_eq!(request_path("/a//b"), "/a//b");
+    }
+
+    /// RFC 3986 section 3: the query begins at the first `?`, so a `/`
+    /// behind it is not the start of a path.
+    #[test]
+    fn a_slash_in_the_query_of_a_uri_without_a_path_begins_no_path() {
+        for uri in [
+            "rtsp://h?x=1",
+            "rtsp://h?x=a/b",
+            "rtsps://h:322?x=/a/b",
+            "rtsp://h?x=abc/trackID=0",
+            "rtsp://h/?x=a/b",
+        ] {
+            assert_eq!(request_path(uri), "/", "{uri}");
+            assert_eq!(extract_mount_path(uri), "/", "{uri}");
+        }
+        assert_eq!(request_path("/live?x=rtsp://h/other"), "/live");
     }
 
     #[test]
