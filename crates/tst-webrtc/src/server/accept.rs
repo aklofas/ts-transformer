@@ -578,7 +578,9 @@ mod tests {
 
         // Sets the flag both accept threads read, and wakes its own.
         srv.stop();
-        let _wake = UnixStream::connect(&path).unwrap();
+        // Refused when the thread read the flag after its last connection:
+        // it has ended, and its listener with it.
+        let _ = UnixStream::connect(&path);
         assert!(thread.join(Duration::from_secs(5)), "the thread still runs");
     }
 }
