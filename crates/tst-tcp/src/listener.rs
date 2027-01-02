@@ -429,6 +429,31 @@ mod accepted_stream_mode_tests {
             "accepted stream must be blocking"
         );
     }
+
+    /// A child process does not inherit an accepted connection.
+    #[test]
+    fn accepted_stream_is_closed_on_exec_loopback() {
+        let listener = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let _peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let accepted = listener.accept_blocking().unwrap();
+        let InnerStream::Plain(stream) = &accepted.inner else {
+            panic!("plain listener must hand back a plain stream");
+        };
+        // SAFETY: F_GETFD takes no argument and only reads the descriptor's
+        // flags; `accepted` owns it for the duration of this call.
+        let flags = unsafe { libc::fcntl(stream.get_ref().as_raw_fd(), libc::F_GETFD) };
+        assert_ne!(
+            flags,
+            -1,
+            "fcntl(F_GETFD) failed: {}",
+            io::Error::last_os_error()
+        );
+        assert_ne!(
+            flags & libc::FD_CLOEXEC,
+            0,
+            "accepted stream must be closed on exec"
+        );
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -438,12 +463,14 @@ mod without_an_address_tests {
     use std::io::Read;
     use std::os::fd::OwnedFd;
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+    use tst_test_helpers::timing::scaled;
 
-    /// A connection without an address is closed and the accept goes on. A
-    /// Unix-domain listener behind the TCP type stands in for macOS, which
-    /// hands out such a connection when it was reset in an IPv6 listener's
-    /// queue: its connections have no IP address either.
+    /// Connections without an address are closed with no wait between them,
+    /// and the accept goes on. A Unix-domain listener behind the TCP type
+    /// stands in for macOS, which hands out such a connection when it was
+    /// reset in an IPv6 listener's queue: its connections have no IP address
+    /// either.
     #[test]
     fn accept_passes_over_connections_without_an_address_loopback() {
         let dir = tempfile::tempdir().unwrap();
@@ -463,6 +490,8 @@ mod without_an_address_tests {
         });
 
         let cancel = listener.cancel_handle();
+        let bound = scaled(Duration::from_millis(500));
+        let begun = Instant::now();
         let accept = std::thread::spawn(move || listener.accept_blocking().map(drop));
         // An accept that fails for the first drops the listener, which
         // resets the second: the accept's result below tells of it.
@@ -472,7 +501,11 @@ mod without_an_address_tests {
                 Ok(n) => *n == 0,
                 Err(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
             };
-            assert!(closed, "the connection is not closed: {end:?}");
+            let after = begun.elapsed();
+            assert!(
+                closed && after < bound,
+                "the connection is not closed within {bound:?}: {end:?} after {after:?}"
+            );
         }
         cancel.cancel();
         let r = accept.join().unwrap();
