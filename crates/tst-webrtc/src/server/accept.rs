@@ -244,8 +244,9 @@ fn accept(listener: &TcpListener) -> io::Result<Option<(TcpStream, SocketAddr)>>
 /// stops the server, and never makes the loop spin: each failure waits
 /// [`next_backoff`] before the next attempt, checking the shutdown flag
 /// every 50 ms, and a successful accept resets the wait. A connection
-/// without an address left the queue, and an interrupted call failed for no
-/// lasting cause: the next attempt follows at once.
+/// without an address left the queue, which is a successful accept too, and
+/// an interrupted call failed for no lasting cause: after either the next
+/// attempt follows at once.
 fn run(listener: &TcpListener, shared: &Arc<Shared>) {
     let mut backoff = None;
     loop {
@@ -258,7 +259,10 @@ fn run(listener: &TcpListener, shared: &Arc<Shared>) {
                 backoff = None;
                 serve(stream, peer, shared);
             }
-            Ok(None) => debug!("WHEP accept: the connection was already gone"),
+            Ok(None) => {
+                backoff = None;
+                debug!("WHEP accept: the connection was already gone");
+            }
             // On Unix std's accept retries this itself, socket2's does not.
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => {
