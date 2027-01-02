@@ -6,6 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use socket2::SockRef;
 use tst_core::cancel::{ACCEPT_POLL_INTERVAL, FlagCancel};
 
 use crate::config::TcpConfig;
@@ -145,6 +146,12 @@ impl TcpListener {
     /// `Closed`. An `accept()` or a setup step that fails after a close or
     /// cancel reports `Closed` too, not the failure.
     ///
+    /// A connection its peer reset before this call took it is returned,
+    /// and its first read fails; on macOS it comes from an IPv6 listener
+    /// without an address, and this call passes it over and waits for the
+    /// next one. On an IPv4 listener there it fails this call with
+    /// [`TcpError::Io`]; the listener stays usable.
+    ///
     /// A cancelled or closed listener's parked or later `accept_blocking`
     /// returns [`TcpError::Closed`]: the `TcpError` layer carries no cancel
     /// variant and a listener is not a `Transport`. `close()` latches the
@@ -172,8 +179,16 @@ impl TcpListener {
             if !self.alive.load(Ordering::Acquire) {
                 return Err(TcpError::Closed);
             }
-            match self.inner.accept() {
-                Ok(pair) => break pair,
+            // Through `socket2`, which zeroes the address before the call:
+            // std's `accept` reads what nobody wrote there, and answers an
+            // error or panics by what it finds.
+            match SockRef::from(&self.inner).accept() {
+                Ok((sock, peer)) => match peer.as_socket() {
+                    Some(peer) => break (std::net::TcpStream::from(sock), peer),
+                    // Already gone: macOS hands out a connection that was
+                    // reset in an IPv6 listener's queue without an address.
+                    None => continue,
+                },
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     // Nothing pending: sleep one short poll tick, then
                     // re-check the flag. ACCEPT_POLL_INTERVAL (5 ms), not
@@ -413,5 +428,49 @@ mod accepted_stream_mode_tests {
             0,
             "accepted stream must be blocking"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod without_an_address_tests {
+    use super::{StdTcpListener, TcpListener};
+    use crate::error::TcpError;
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::Duration;
+
+    /// A connection without an address is closed and the accept goes on. A
+    /// Unix-domain listener behind the TCP type stands in for macOS, which
+    /// hands out such a connection when it was reset in an IPv6 listener's
+    /// queue: its connections have no IP address either.
+    #[test]
+    fn accept_passes_over_connections_without_an_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s");
+        let queue = UnixListener::bind(&path).unwrap();
+        queue.set_nonblocking(true).unwrap();
+        let mut listener = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        listener.inner = StdTcpListener::from(OwnedFd::from(queue));
+        let clients = [(); 2].map(|()| UnixStream::connect(&path).unwrap());
+
+        let cancel = listener.cancel_handle();
+        let accept = std::thread::spawn(move || listener.accept_blocking().map(drop));
+        // An accept that fails for the first drops the listener, which
+        // resets the second: the accept's result below tells of it.
+        for mut client in clients {
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let end = client.read(&mut [0u8; 1]);
+            let closed = match &end {
+                Ok(n) => *n == 0,
+                Err(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
+            };
+            assert!(closed, "the connection is not closed: {end:?}");
+        }
+        cancel.cancel();
+        let r = accept.join().unwrap();
+        assert!(matches!(r, Err(TcpError::Closed)), "{r:?}");
     }
 }
