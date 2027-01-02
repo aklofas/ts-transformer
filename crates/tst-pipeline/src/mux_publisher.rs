@@ -136,8 +136,8 @@ impl MuxPublisherStatsHandle {
 ///    (a cut with a zero duration), and the segment this AU opens is
 ///    marked discontinuous. A jump forward there is not marked, unless the
 ///    publisher has ended a segment by itself since the last AU: the segment
-///    it opens is listed as the next one of the same timeline. Nor is a jump
-///    forward behind a cut that was made for a refused AU.
+///    it opens is listed as the next one of the same timeline. The
+///    same holds behind a cut that was made for a refused AU.
 ///
 ///    The 1 s is also the presentation-reorder limit. When a cut opens a
 ///    segment on an AU whose decode-order successors present more than 1 s
@@ -175,10 +175,10 @@ impl MuxPublisherStatsHandle {
 /// of the timeline: no later cut is timed by it
 /// ([`Transport::on_video_au_refused`]). A cut that was made for it stands,
 /// with its duration, and the next AU begins the new segment without another
-/// one, unless the publisher has ended a segment by itself in between. After
-/// a cut for a refused AU whose stale PTS read as a reset, a stream that goes
-/// on where it was is judged as a new timeline: a picture reordered by more
-/// than 1 s behind its first two AUs reads as a reset.
+/// one, unless it is a reset itself or the publisher has ended a segment by
+/// itself in between. After a cut for a refused AU whose stale PTS read as a
+/// reset, a stream that goes on where it was is judged as a new timeline: a
+/// later picture reordered by more than 1 s can read as a reset.
 pub struct Segmented<P: Publisher> {
     publisher: P,
     /// PTS of the first AU pushed into the segment currently being built;
@@ -2357,6 +2357,43 @@ mod tests {
                 None => assert!(ops.iter().all(|o| matches!(o, Op::Push(_))), "{ops:?}"),
             }
         }
+    }
+
+    /// The signal comes once for each accepted picture, right before its first
+    /// bytes and after the cut it causes; a picture's further bytes, other
+    /// units and refused pictures send none.
+    #[test]
+    fn what_the_publisher_sees_in_order() {
+        let p = Bounded(OpLogPublisher { ops: vec![] }, TARGET);
+        let mp = MuxPublisher::with_config(p, all_kinds_config()).unwrap();
+        let klv = |pts| mp.push_klv(&[0x11; 40], Pts90khz::new(pts), 0).unwrap();
+        let video = |au: &[u8], pts, key| mp.push_video(au, Pts90khz::new(pts), key).unwrap();
+        // More than two sends of 16 KiB.
+        let mut big = vec![0, 0, 0, 1, 0x65];
+        big.resize(40 * 1024, 0x55);
+
+        klv(0);
+        video(&h264_au(), 0, true);
+        video(&h264_au(), 9_000, false);
+        // Cuts, and is not told of.
+        refuse(&mp, 360_000, true);
+        klv(360_000);
+        video(&big, 360_090, false);
+        refuse(&mp, 361_000, false);
+        klv(361_000);
+        video(&h264_au(), 720_090, true);
+
+        let ops = without_closing_cut(mp.finish().unwrap().0.ops);
+        let seen: Vec<&str> = ops
+            .iter()
+            .map(|op| match op {
+                Op::Push(_) => "push",
+                Op::Cut(_) => "cut",
+                Op::KeyframeDriven => "told",
+            })
+            .collect();
+        let want = "push told push told push cut push told push push push push cut told push";
+        assert_eq!(seen.join(" "), want, "{ops:?}");
     }
 
     /// Records each cut as (media duration, marks the next segment), and says
