@@ -6,6 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use socket2::SockRef;
 use tst_core::cancel::{ACCEPT_POLL_INTERVAL, FlagCancel};
 
 use crate::config::TcpConfig;
@@ -145,6 +146,12 @@ impl TcpListener {
     /// `Closed`. An `accept()` or a setup step that fails after a close or
     /// cancel reports `Closed` too, not the failure.
     ///
+    /// A connection its peer reset before this call took it is returned,
+    /// and its first read fails; on macOS it comes from an IPv6 listener
+    /// without an address, and this call passes it over and waits for the
+    /// next one. On an IPv4 listener there it fails this call with
+    /// [`TcpError::Io`]; the listener stays usable.
+    ///
     /// A cancelled or closed listener's parked or later `accept_blocking`
     /// returns [`TcpError::Closed`]: the `TcpError` layer carries no cancel
     /// variant and a listener is not a `Transport`. `close()` latches the
@@ -172,8 +179,16 @@ impl TcpListener {
             if !self.alive.load(Ordering::Acquire) {
                 return Err(TcpError::Closed);
             }
-            match self.inner.accept() {
-                Ok(pair) => break pair,
+            // Through `socket2`, which zeroes the address before the call:
+            // std's `accept` reads what nobody wrote there, and answers an
+            // error or panics by what it finds.
+            match SockRef::from(&self.inner).accept() {
+                Ok((sock, peer)) => match peer.as_socket() {
+                    Some(peer) => break (std::net::TcpStream::from(sock), peer),
+                    // Already gone: macOS hands out a connection that was
+                    // reset in an IPv6 listener's queue without an address.
+                    None => continue,
+                },
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     // Nothing pending: sleep one short poll tick, then
                     // re-check the flag. ACCEPT_POLL_INTERVAL (5 ms), not
@@ -413,5 +428,87 @@ mod accepted_stream_mode_tests {
             0,
             "accepted stream must be blocking"
         );
+    }
+
+    /// A child process does not inherit an accepted connection.
+    #[test]
+    fn accepted_stream_is_closed_on_exec_loopback() {
+        let listener = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let _peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let accepted = listener.accept_blocking().unwrap();
+        let InnerStream::Plain(stream) = &accepted.inner else {
+            panic!("plain listener must hand back a plain stream");
+        };
+        // SAFETY: F_GETFD takes no argument and only reads the descriptor's
+        // flags; `accepted` owns it for the duration of this call.
+        let flags = unsafe { libc::fcntl(stream.get_ref().as_raw_fd(), libc::F_GETFD) };
+        assert_ne!(
+            flags,
+            -1,
+            "fcntl(F_GETFD) failed: {}",
+            io::Error::last_os_error()
+        );
+        assert_ne!(
+            flags & libc::FD_CLOEXEC,
+            0,
+            "accepted stream must be closed on exec"
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod without_an_address_tests {
+    use super::{StdTcpListener, TcpListener};
+    use crate::error::TcpError;
+    use std::io::Read;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::{Duration, Instant};
+    use tst_test_helpers::timing::scaled;
+
+    /// Connections without an address are closed with no wait between them,
+    /// and the accept goes on. A Unix-domain listener behind the TCP type
+    /// stands in for macOS, which hands out such a connection when it was
+    /// reset in an IPv6 listener's queue: its connections have no IP address
+    /// either.
+    #[test]
+    fn accept_passes_over_connections_without_an_address_loopback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s");
+        let queue = UnixListener::bind(&path).unwrap();
+        queue.set_nonblocking(true).unwrap();
+        let mut listener = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        listener.inner = StdTcpListener::from(OwnedFd::from(queue));
+        // The timeout is set before the accept can close the other end: macOS
+        // refuses a socket option after that.
+        let clients = [(); 2].map(|()| {
+            let client = UnixStream::connect(&path).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            client
+        });
+
+        let cancel = listener.cancel_handle();
+        let bound = scaled(Duration::from_millis(500));
+        let begun = Instant::now();
+        let accept = std::thread::spawn(move || listener.accept_blocking().map(drop));
+        // An accept that fails for the first drops the listener, which
+        // resets the second: the accept's result below tells of it.
+        for mut client in clients {
+            let end = client.read(&mut [0u8; 1]);
+            let closed = match &end {
+                Ok(n) => *n == 0,
+                Err(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
+            };
+            let after = begun.elapsed();
+            assert!(
+                closed && after < bound,
+                "the connection is not closed within {bound:?}: {end:?} after {after:?}"
+            );
+        }
+        cancel.cancel();
+        let r = accept.join().unwrap();
+        assert!(matches!(r, Err(TcpError::Closed)), "{r:?}");
     }
 }
